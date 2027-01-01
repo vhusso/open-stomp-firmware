@@ -498,9 +498,9 @@ These have no card: their settings are on their own pages.
   **Start on opening** [Off] (on: opening the page switches Looper mode on), **Stop** [Immediate], **Record starts**
   [On press], **Sync to drums** [Off], **Overdub decay** [Off], **Undo** [Several levels], **Half speed** [Off] and
   **Reverse** [Off]: see [Tuner, Looper and Drums](tuner-looper-drums.md).
-- **The Drums page** (Delay + Reverb): **Pattern** [Rock], **Tempo** [100 BPM], **Level** [-6 dB], **Tempo follows
-  tap** [On], **Start on opening** [Off] (on: opening the page starts the drums). The page's On / Off starts and stops
-  them.
+- **The Drums page** (Delay + Reverb): **Pattern** [Rock], **Kit** [Synth] (or uploaded sample kit 1 to 16), **Tempo**
+  [100 BPM], **Level** [-6 dB], **Tempo follows tap** [On], **Start on opening** [Off] (on: opening the page starts the
+  drums). The page's On / Off starts and stops them.
 - **The tuner**: the two chips at the bottom of its screen. **Output** [Dry (DI)]: Dry (DI), or Muted; pressing the
   knob switches it. **A4** [440 Hz]: 430 to 450 Hz; turning the knob changes it. Both are kept for next time.
 

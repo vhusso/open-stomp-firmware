@@ -1,7 +1,9 @@
 # The shared storage (build 196)
 
-NAM models, IRs, fitted filters, installed effects and shells share the flash that had a fixed part for each. (Never released: build 194, effects and shells
-only; 195, items kept to the older places' edges.) A real pedal with 62 effects held 550 KB in 2 MB, and was full. A NAM slot was 16 KB for about 8, an IR's 32 KB for at most 17.
+NAM models, IRs, fitted filters, installed effects, shells and sample drum kits (`POOL_KIT`, up to 16 slots of up to
+32 sectors / 130,944 B each; `analysis/sample-drums.md`) share the flash that had a fixed part for each. (Never
+released: build 194, effects and shells only; 195, items kept to the older places' edges.) A real pedal with 62
+effects held 550 KB in 2 MB, and was full. A NAM slot was 16 KB for about 8, an IR's 32 KB for at most 17.
 
 `drivers/pool.c`: about 2,060 sectors of 4 KB. An item is a 64-byte record and the file, from the start of any sector. There is no table to keep: the records
 are the table, read once at the start (`pool_scan`) and after each change. An item is known by its kind and number (a slot, or an effect's or shell's own).
