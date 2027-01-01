@@ -110,12 +110,14 @@ def main():
               and found[0][0] == "k_loud.wav" and found[3][0] == "ohat.wav",
               f"name={kname!r} found={[(k, v[0]) for k, v in found.items()]}")
 
-        # 3. Hardening: zip-bomb selected member rejected cleanly without OOM
+        # 3. Hardening: zip-bomb selected member & _read_bounded streaming cap rejected cleanly without OOM
         bomb_zip = td / "bomb.h2drumkit"
         with zipfile.ZipFile(bomb_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             zf.writestr("kick.wav", b"\x00" * (kit2os.MAX_MEMBER_BYTES + 4096))
-        check("zip-bomb oversized selected member rejected",
-              raises_val(lambda: kit2os.load_from_h2drumkit(bomb_zip)))
+        check("zip-bomb oversized selected member and _read_bounded cap rejected",
+              raises_val(lambda: kit2os.load_from_h2drumkit(bomb_zip))
+              and raises_val(lambda: kit2os._read_bounded(io.BytesIO(b"x" * 1025), 1024, "stream"))
+              and kit2os._read_bounded(io.BytesIO(b"x" * 1024), 1024, "stream") == b"x" * 1024)
 
         # 4. Hardening: oversized drumkit.xml rejected
         bigxml_zip = td / "bigxml.h2drumkit"

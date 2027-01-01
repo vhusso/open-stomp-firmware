@@ -11,7 +11,7 @@ Format (.oskit v1, little-endian, see firmware/dsp/drums.h):
         version         uint32 = 1
         sample_rate     uint32 = 48000
         voices          uint32 = 5 (kick, snare, closed hat, open hat, rim)
-        total_samples   uint32 (<= 65536, 128 KiB of int16 PCM in SDRAM)
+        total_samples   uint32 (<= 65400, fits 32 flash pool sectors / 128 KiB SDRAM)
         flags           uint32 = 0
         name[32]        UTF-8/ASCII NUL-padded display name
         reserved[2]     uint32 = 0, 0
@@ -33,6 +33,7 @@ import struct
 import tarfile
 import xml.etree.ElementTree as ET
 import zipfile
+import zlib
 from pathlib import Path
 
 try:
@@ -47,6 +48,7 @@ DEFAULT_CAPS_MS = (280.0, 300.0, 110.0, 550.0, 110.0)   # total 1350 ms = 64800 
 DEFAULT_GAINS = (1.10, 1.05, 0.72, 0.68, 0.95)
 DEFAULT_CHOKES = (0, 0, 1 << 3, 0, 0)                    # DR_HAT (2) chokes DR_OHAT (3)
 MAX_ARCHIVE_BYTES = 64 * 1024 * 1024                     # 64 MiB max .h2drumkit archive size
+MAX_TAR_SCAN_BYTES = 256 * 1024 * 1024                   # 256 MiB max decompressed tar stream scanned
 MAX_ARCHIVE_MEMBERS = 2048                               # max entries inspected in an archive
 MAX_XML_BYTES = 1 * 1024 * 1024                          # 1 MiB max drumkit.xml
 MAX_MEMBER_BYTES = 16 * 1024 * 1024                      # 16 MiB max single audio file / member
@@ -413,6 +415,8 @@ def load_from_h2drumkit(path: Path):
                     count += 1
                     if count > MAX_ARCHIVE_MEMBERS:
                         raise ValueError(f"archive exceeds member limit ({MAX_ARCHIVE_MEMBERS})")
+                    if m.offset_data + m.size > MAX_TAR_SCAN_BYTES:
+                        raise ValueError(f"archive exceeds uncompressed scan limit ({MAX_TAR_SCAN_BYTES} bytes)")
                     if not m.isfile():
                         continue
                     norm = _norm_member_path(m.name)
@@ -428,7 +432,7 @@ def load_from_h2drumkit(path: Path):
                         return _read_bounded(stream, limit, key)
 
                 return _select_and_read(entries, _read_tar)
-    except (tarfile.TarError, zipfile.BadZipFile, OSError) as exc:
+    except (tarfile.TarError, zipfile.BadZipFile, zlib.error, RuntimeError, OSError) as exc:
         raise ValueError(f"cannot open archive {path}: {exc}") from exc
 
 
@@ -520,7 +524,10 @@ def main():
     if a.source:
         src = Path(a.source)
         if src.is_dir():
-            voice_blobs.update(load_from_folder(src))
+            try:
+                voice_blobs.update(load_from_folder(src))
+            except (OSError, ValueError) as exc:
+                raise SystemExit(f"error: {exc}") from exc
             inferred_name = src.name
         elif src.is_file():
             try:
