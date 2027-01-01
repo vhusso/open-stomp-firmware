@@ -49,7 +49,7 @@ static uint32_t seq;                                       /* the highest seen *
 
 static int own_magic(int kind) { return kind == POOL_FX ? (int)M_FX : kind == POOL_SHELL ? (int)M_SHELL : (int)M_SLOT; }
 static uint32_t sectors(uint32_t bytes) { return (bytes + 4095u) >> 12; }
-static int slot_kind(int k) { return k == POOL_NAM || k == POOL_IR || k == POOL_LIGHT; }
+static int slot_kind(int k) { return k == POOL_NAM || k == POOL_IR || k == POOL_LIGHT || k == POOL_KIT; }
 
 /* ---- what is there --------------------------------------------------------------------------------------------- */
 __attribute__((noinline)) static uint32_t more(uint32_t c, const uint8_t *p, uint32_t n)       /* a CRC-32, going on */
@@ -227,7 +227,7 @@ COLD static int plan(uint32_t n, uint32_t *at)
 
 COLD uint32_t pool_room(int kind)
 {
-    uint32_t n = kind == POOL_SHELL ? 32u : kind == POOL_FX ? 8u : 9u, at;
+    uint32_t n = kind == POOL_SHELL || kind == POOL_KIT ? 32u : kind == POOL_FX ? 8u : 9u, at;
     pool_at(0);
     while (n && plan(n, &at) < 0) n--;
     return n ? 4096u * n - 64u : 0;

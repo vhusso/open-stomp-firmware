@@ -137,13 +137,9 @@ static float rd_f32(const uint8_t *p)
     return v.f;
 }
 
-DR_COLD int drums_kit_load(struct drum_kit *K, const void *blob, size_t len)
+DR_COLD static int kit_parse(const void *blob, size_t len, struct drum_voice_sample tmp[DR_VOICES], uint32_t *total_out)
 {
     const size_t min_len = DRUMS_KIT_HDR_SIZE + (size_t)DR_VOICES * 16u;
-    if (!K) return 0;
-    K->name[0] = '\0';
-    K->total_samples = 0;
-    for (int v = 0; v < DR_VOICES; v++) K->v[v] = (struct drum_voice_sample){0};
     if (!blob || len < min_len) return 0;
     const uint8_t *p = (const uint8_t *)blob;
     if (p[0] != 'O' || p[1] != 'S' || p[2] != 'K' || p[3] != 'T') return 0;
@@ -152,7 +148,6 @@ DR_COLD int drums_kit_load(struct drum_kit *K, const void *blob, size_t len)
     uint32_t total = rd_u32(p + 16);
     if (total > DRUMS_KIT_MAX_SAMPLES) return 0;
     if (len - min_len < (size_t)total * 2u) return 0;
-    struct drum_voice_sample tmp[DR_VOICES];
     const uint8_t *vt = p + DRUMS_KIT_HDR_SIZE;
     for (int v = 0; v < DR_VOICES; v++, vt += 16) {
         uint32_t off = rd_u32(vt);
@@ -166,6 +161,28 @@ DR_COLD int drums_kit_load(struct drum_kit *K, const void *blob, size_t len)
         tmp[v].gain = gain;
         tmp[v].choke_mask = choke & ~(1u << v) & ((1u << DR_VOICES) - 1u);
     }
+    *total_out = total;
+    return 1;
+}
+
+DR_COLD int drums_kit_check(const void *blob, size_t len)
+{
+    struct drum_voice_sample tmp[DR_VOICES];
+    uint32_t total = 0;
+    return kit_parse(blob, len, tmp, &total);
+}
+
+DR_COLD int drums_kit_load(struct drum_kit *K, const void *blob, size_t len)
+{
+    const size_t min_len = DRUMS_KIT_HDR_SIZE + (size_t)DR_VOICES * 16u;
+    if (!K) return 0;
+    K->name[0] = '\0';
+    K->total_samples = 0;
+    for (int v = 0; v < DR_VOICES; v++) K->v[v] = (struct drum_voice_sample){0};
+    struct drum_voice_sample tmp[DR_VOICES];
+    uint32_t total = 0;
+    if (!kit_parse(blob, len, tmp, &total)) return 0;
+    const uint8_t *p = (const uint8_t *)blob;
     for (size_t i = 0; i < DRUMS_KIT_NAME_MAX - 1u; i++) K->name[i] = (char)p[24u + i];
     K->name[DRUMS_KIT_NAME_MAX - 1u] = '\0';
     for (int v = 0; v < DR_VOICES; v++) K->v[v] = tmp[v];

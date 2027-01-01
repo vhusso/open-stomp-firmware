@@ -80,7 +80,7 @@ UI_COLD static char *pool_cmds(char *buf, const char *c)
     if (word(c, "pool")) {                                 /* what every 4 KB holds */
         const uint8_t *m = pool_map();
         o = put(o, "pool base=2097152 step=4096 map=");
-        for (uint32_t i = 0; i < POOL_HI - POOL_LO; i++) { *o = 0; ROOM(); *o++ = ".esnilrx"[m[i]]; }
+        for (uint32_t i = 0; i < POOL_HI - POOL_LO; i++) { *o = 0; ROOM(); *o++ = ".esnilrxk"[m[i]]; }
         return o;
     }
     if ((r = word(c, "slotat"))) {
@@ -393,7 +393,7 @@ UI_COLD static void command(const char *c)
         o = put(o, "ok loopload "); o = fmt_u(o, loop_load_len);
         goto done;
     }
-    if ((r = pool_cmds(buf, c)) || (r = more_usb(o, c))) { o = (char *)r; goto done; }   /* (doom, shwhy) */
+    if ((r = pool_cmds(buf, c)) || (r = kit_cmds(buf, c)) || (r = more_usb(o, c))) { o = (char *)r; goto done; }   /* (doom, shwhy) */
     if ((r = word(c, "loopwrite"))) {                     /* build 140: loopwrite <sample> <bytes> <crc32>, then the bytes */
         float fo = -1, fl = 0;
         uint32_t crc = 0;

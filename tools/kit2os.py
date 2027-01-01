@@ -42,8 +42,8 @@ except ImportError:
 
 FS = 48000
 VOICES = ("kick", "snare", "hat", "ohat", "rim")
-DEFAULT_MAX_SAMPLES = 65536
-DEFAULT_CAPS_MS = (280.0, 300.0, 110.0, 550.0, 110.0)   # total 1350 ms = 64800 samples < 65536
+DEFAULT_MAX_SAMPLES = 65400                              # fits 32 flash pool sectors / rx_buf (130,944 <= 131,008 B)
+DEFAULT_CAPS_MS = (280.0, 300.0, 110.0, 550.0, 110.0)   # total 1350 ms = 64800 samples < 65400
 DEFAULT_GAINS = (1.10, 1.05, 0.72, 0.68, 0.95)
 DEFAULT_CHOKES = (0, 0, 1 << 3, 0, 0)                    # DR_HAT (2) chokes DR_OHAT (3)
 
@@ -144,8 +144,19 @@ def resample(x, sr_in, sr_out=FS, half_taps=24):
 
 
 def process_voice(samples, sr_in, max_samples, drive=1.35):
-    """Resample, DC-filter, trim silence, fade edges, gently tame transients, and quantize to int16."""
-    x = resample(samples, sr_in, FS)
+    """Trim roughly before resampling for speed, then DC-filter, fine-trim, fade, saturate, and quantize."""
+    # Pre-trim leading silence and cap input before windowed-sinc resampling (10x faster on long 44.1 kHz files)
+    raw = list(samples)
+    raw_peak = max((abs(v) for v in raw), default=0.0)
+    if raw_peak < 1e-7:
+        raise ValueError("sample is silent")
+    pre_on = next((i for i, v in enumerate(raw) if abs(v) >= raw_peak * 0.002), 0)
+    pad = max(64, int(0.005 * sr_in))
+    pre_start = max(0, pre_on - pad)
+    pre_limit = int(math.ceil((max_samples + 2048) * sr_in / float(FS)))
+    raw = raw[pre_start:pre_start + pre_limit]
+
+    x = resample(raw, sr_in, FS)
     # 1-pole DC blocker (~15 Hz at 48 kHz)
     a = 0.998
     px = 0.0

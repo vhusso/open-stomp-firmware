@@ -19,9 +19,10 @@ extern "C" {
 #endif
 
 #define DRUMS_PATTERNS 15            /* (drums.c checks it) */
-#define DRUMS_KIT_MAX_SAMPLES 65536u /* 128 KiB int16 mono 48 kHz PCM (~1.365 s across all 5 voices) */
+#define DRUMS_KIT_MAX_SAMPLES 65400u /* fits 32 flash pool sectors / rx_buf (130,944 <= 131,008 B) and .sdram */
 #define DRUMS_KIT_HDR_SIZE 64u
 #define DRUMS_KIT_NAME_MAX 32u
+#define DRUMS_KIT_FILE_MAX (DRUMS_KIT_HDR_SIZE + 5u * 16u + DRUMS_KIT_MAX_SAMPLES * 2u)
 enum { DR_KICK, DR_SNARE, DR_HAT, DR_OHAT, DR_RIM, DR_VOICES };
 
 struct drum_voice_sample {
@@ -88,6 +89,8 @@ struct drums {
 };
 
 void drums_init(struct drums *D);
+/* Validate a .oskit v1 binary blob without modifying any drum_kit. Returns 1 if valid, 0 otherwise. */
+int drums_kit_check(const void *blob, size_t len);
 /* Parse a .oskit v1 binary blob into K. Returns 1 on success, 0 on invalid/corrupt data. */
 int drums_kit_load(struct drum_kit *K, const void *blob, size_t len);
 /* Main loop: attach a loaded sample kit, or pass NULL to fall back to the built-in Synth engine. */

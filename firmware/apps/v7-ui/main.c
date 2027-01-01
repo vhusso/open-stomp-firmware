@@ -662,6 +662,7 @@ static volatile float s_loop_half = 0, s_loop_rev = 0;
 static const float loop_decay_tab[] = {1.0f, 0.891f, 0.794f, 0.708f, 0.501f};   /* Off, -1, -2, -3, -6 dB a lap */
 #define LOOP_THRESH 0.0316f                                /* Record starts: When you play: -30 dBFS */
 static volatile float s_dr_pat = 1, s_dr_bpm = 100, s_dr_level = -6, s_dr_tap = 1, s_dr_via = 0;   /* v51: Drums */
+static volatile float s_dr_kit = 0;                         /* sample drum kit: 0 Synth, 1..DR_KIT_SLOTS pool slot */
 /* v52: the button pairs open the Looper / Drums page (1; 0: they just switch, as v46 / v51); the pages' On / Off */
 static volatile float s_loop_page = 1, s_dr_page = 1, s_loop_on = 0, s_dr_run = 0;
 /* v52b: Looper mode (the footswitches) 0 only while its page shows: leaving the page goes back to the mode before;
@@ -708,6 +709,13 @@ static int loop_do(int cmd);
  * master knob (muted with the output while tuning) */
 static struct drums DR OCRAM_BUF;
 static OCRAM_BUF float dr_out[AUDIO_BLOCK_MAX];
+#define DR_KIT_SLOTS 16
+static struct drum_kit dr_kit SDRAM_BUF;                    /* loaded .oskit sample kit (~128 KiB cached SDRAM) */
+static char dr_kit_names[DR_KIT_SLOTS][DRUMS_KIT_NAME_MAX] OCRAM_BUF;
+static uint8_t dr_kit_used[DR_KIT_SLOTS];
+static int dr_kit_cur, dr_ready;                            /* 0: Synth, 1..DR_KIT_SLOTS: loaded slot */
+static void dr_kit_sync(void);
+UI_COLD static char *kit_cmds(char *buf, const char *c);
 static volatile float dr_gain = 0.5f;
 static int dr_on;                                          /* the main loop's view: started (DR.run follows a block later) */
 static volatile int loop_dr_follow;                        /* build 140: Sync: the loop stopped the drums (its start: back) */
@@ -1875,6 +1883,11 @@ LABELS(lab_dr_via, "Drums", "Blocks only")
 LABELS(lab_dly_keep, "Take the tempo", "Keep saved time")
 LABELS(lab_tails, "Ring out", "Cut", "As before")          /* build 88 (#1) */  /* build 86 (the other: as before) */   /* v51 (the other: as v50, no wait) */
 static const char *lab_dr_pat(int i) { return drums_name(i); }
+static const char *lab_dr_kit(int i)
+{
+    if (i <= 0) return "Synth";
+    return i <= DR_KIT_SLOTS && dr_kit_used[i - 1] ? dr_kit_names[i - 1] : "(empty)";
+}
 static const char *lab_bpm(int i)                          /* "120 BPM" */
 {
     static char t[2][12];
@@ -2009,12 +2022,13 @@ static const struct ui_param p_looper[] = {
 static const struct ui_block looper_page = {"Looper", &s_loop_on, p_looper, 12, RGB565(110, 220, 140), 0, 0, 0, UI_PANEL_LOOPER, 0, 0};
 static const struct ui_param p_drums[] = {
     {"Pattern", &s_dr_pat, 0, DRUMS_PATTERNS - 1, 1, UI_LIST, 0, lab_dr_pat},
+    {"Kit", &s_dr_kit, 0, DR_KIT_SLOTS, 1, UI_LIST, 0, lab_dr_kit},
     {"Tempo", &s_dr_bpm, 40, 240, 1, UI_LIST, 0, lab_bpm},
     {"Level", &s_dr_level, -24, 6, 1, UI_DB, 0, 0},
     {"Tempo follows tap", &s_dr_tap, 0, 1, 1, UI_ONOFF, 0, 0},
     {"Start on opening", &s_dr_start, 0, 1, 1, UI_ONOFF, 0, 0},   /* (build 104: from Settings > Drums) */
 };
-static const struct ui_block drums_page = {"Drums", &s_dr_run, p_drums, 5, RGB565(250, 120, 190), 0, 0, 0, UI_PANEL_DRUMS, 0, 0};
+static const struct ui_block drums_page = {"Drums", &s_dr_run, p_drums, 6, RGB565(250, 120, 190), 0, 0, 0, UI_PANEL_DRUMS, 0, 0};
 /* build 92 (#19): the Mixer: a page (Settings > Mixer, a button, the Tiny Stomp's menu) of the levels that are not the
  * master knob's, each with a meter (Level meters on: mixer_mtr). This preset is a preset key, the rest settings; the
  * others stay in their own groups too. */
@@ -2820,6 +2834,7 @@ static const struct { const char *key; volatile float *v; float lo, hi; } skeys[
 #ifdef OPENSTOMP_CUSTOM_HOME
     {"ask_edits", &s_ask_edits, 0, 1}, {"ui_font", &s_font, 0, 2},   /* build 181: ui_font */
 #endif
+    {"dr_kit", &s_dr_kit, 0, DR_KIT_SLOTS},
 };
 
 /* theme colours: RGB888 <-> the panel's RGB565 */
@@ -2991,6 +3006,7 @@ __attribute__((noipa)) static void prefs_apply(void)       /* every main-loop pa
     LP.rev = setting_on(&s_loop_rev); LP.half = setting_on(&s_loop_half);
     db_follow(&s_dr_level, &t_dr, &dr_gain);               /* v51: the drums */
     DR.pat = sidx(&s_dr_pat);
+    if (dr_ready) dr_kit_sync();
     /* one tempo, when Tempo follows tap: a tap (or MIDI clock) moves the Tempo setting; the setting moved (Settings,
      * USB) moves the tap tempo (not the delay's time: that is the preset's until the next tap) */
     static uint32_t t_tap;
@@ -3608,6 +3624,113 @@ __attribute__((noinline)) static char *accept_fxput(char *b)
     o = put(o, " id="); return put_pct(o, g->id);
 }
 
+static void dr_kits_scan(void)
+{
+    for (int i = 0; i < DR_KIT_SLOTS; i++) {
+        dr_kit_used[i] = 0;
+        dr_kit_names[i][0] = 0;
+        if (!flash_ok) continue;
+        const struct pool_item *p = pool_get(POOL_KIT, (uint32_t)i);
+        uint8_t hdr[DRUMS_KIT_HDR_SIZE];
+        if (!p || p->size < DRUMS_KIT_HDR_SIZE + DR_VOICES * 16u || p->size > DRUMS_KIT_FILE_MAX) continue;
+        if (flash_read(pool_file(p), hdr, sizeof hdr)) continue;
+        if (hdr[0] != 'O' || hdr[1] != 'S' || hdr[2] != 'K' || hdr[3] != 'T') continue;
+        for (size_t k = 0; k < DRUMS_KIT_NAME_MAX - 1u; k++) dr_kit_names[i][k] = (char)hdr[24u + k];
+        dr_kit_names[i][DRUMS_KIT_NAME_MAX - 1u] = 0;
+        if (!dr_kit_names[i][0]) put(dr_kit_names[i], "Kit");
+        dr_kit_used[i] = 1;
+    }
+}
+
+static void dr_kit_sync(void)
+{
+    if (up.active) return;                                  /* rx_buf is busy with an active upload */
+    int want = sidx(&s_dr_kit);
+    if (want < 0 || want > DR_KIT_SLOTS) want = 0;
+    if (want == dr_kit_cur) return;
+    if (!want || !dr_kit_used[want - 1] || !flash_ok) {
+        drums_set_kit(&DR, 0);
+        dr_kit_cur = 0;
+        return;
+    }
+    const struct pool_item *p = pool_get(POOL_KIT, (uint32_t)(want - 1));
+    if (!p || p->size > DRUMS_KIT_FILE_MAX || flash_read(pool_file(p), rx_buf, p->size)) {
+        drums_set_kit(&DR, 0);
+        dr_kit_cur = 0;
+        return;
+    }
+    audio_dsp_pause(1);
+    int ok = drums_kit_load(&dr_kit, rx_buf, p->size);
+    drums_set_kit(&DR, ok ? &dr_kit : 0);
+    audio_dsp_pause(0);
+    dr_kit_cur = ok ? want : 0;
+}
+
+static char *accept_kitput(char *b)
+{
+    char *o = put(b, "err kitput ");
+    const uint32_t i = (uint32_t)up.keep;
+    if (crc32_image(rx_buf, up.len, CRC_NO_SKIP) != up.crc) return put(o, "crc");
+    if (!drums_kit_check(rx_buf, up.len)) return put(o, "not a kit");
+    char nm[DRUMS_KIT_NAME_MAX];
+    for (size_t k = 0; k < DRUMS_KIT_NAME_MAX - 1u; k++) nm[k] = (char)rx_buf[24u + k];
+    nm[DRUMS_KIT_NAME_MAX - 1u] = 0;
+    const int e = pool_put(POOL_KIT, i, nm, rx_buf, up.len, up.crc);
+    if (e) return put(o, e == POOL_FULL ? "full" : "flash");
+    audio_dsp_pause(1);
+    int ok = drums_kit_load(&dr_kit, rx_buf, up.len);
+    drums_set_kit(&DR, ok ? &dr_kit : 0);
+    audio_dsp_pause(0);
+    dr_kits_scan();
+    dr_kit_cur = ok ? (int)i + 1 : 0;
+    s_dr_kit = (float)dr_kit_cur;
+    ui_message("Drum kit saved", dr_kit.name);
+    o = put(b, "ok kitput "); o = fmt_u(o, i + 1u); *o++ = ' ';
+    return put_pct(o, dr_kit.name);
+}
+
+UI_COLD static char *kit_cmds(char *buf, const char *c)
+{
+    char *o = buf;
+    const char *r;
+    if (word(c, "kitlist")) {
+        dr_kits_scan();
+        o = put(o, "kitlist cur="); o = fmt_u(o, (uint32_t)dr_kit_cur);
+        o = put(o, " max="); o = fmt_u(o, DRUMS_KIT_FILE_MAX);
+        for (int i = 0; i < DR_KIT_SLOTS; i++) {
+            if (!dr_kit_used[i]) continue;
+            o = out_room(buf, o);
+            *o++ = ' '; o = fmt_u(o, (uint32_t)(i + 1)); *o++ = '='; o = put_pct(o, dr_kit_names[i]);
+        }
+        return o;
+    }
+    if ((r = word(c, "kitput"))) {
+        uint32_t v[3] = {0, 0, 0};
+        for (int i = 0; i < 3; i++) {
+            while (*r == ' ') r++;
+            if (!(*r >= '0' && *r <= '9')) return put(o, "err kitput <slot> <len> <crc32>");
+            r = parse_u(r, &v[i]);
+        }
+        if (!flash_ok || !v[0] || v[0] > DR_KIT_SLOTS || v[1] < DRUMS_KIT_HDR_SIZE + DR_VOICES * 16u || v[1] > DRUMS_KIT_FILE_MAX)
+            return put(o, "err kitput size");
+        up.active = 1; up.ble = out_ble; up.len = v[1]; up.got = 0; up.crc = v[2]; up.last_ms = 0;
+        up.dw = 0; up.fx = 4; up.lw = 0; up.keep = (int)v[0] - 1;
+        return put(o, "ready");
+    }
+    if ((r = word(c, "kitdel"))) {
+        uint32_t slot = 0;
+        while (*r == ' ') r++;
+        if (!(*r >= '0' && *r <= '9')) return put(o, "err kitdel <slot>");
+        parse_u(r, &slot);
+        if (!flash_ok || !slot || slot > DR_KIT_SLOTS) return put(o, "err kitdel slot");
+        if (pool_del(POOL_KIT, slot - 1u)) return put(o, "err kitdel flash");
+        dr_kits_scan();
+        if (dr_kit_cur == (int)slot || sidx(&s_dr_kit) == (int)slot) { drums_set_kit(&DR, 0); dr_kit_cur = 0; s_dr_kit = 0; }
+        return fmt_u(put(o, "ok kitdel "), slot);
+    }
+    return 0;
+}
+
 UI_COLD static char *accept_light(char *b)                 /* build 195: a fitted filter for slot up.keep; as above */
 {
     char *o = put(b, "err lightput ");
@@ -4042,7 +4165,7 @@ __attribute__((noipa)) static void link_poll(uint32_t ms)                       
         else if (!up.last_ms) up.last_ms = ms;
         if (up.got == up.len) {
             char b[128], *o;
-            if (up.fx) o = up.fx == 3 ? accept_light(b) : up.fx == 2 ? accept_shput(b) : accept_fxput(b);
+            if (up.fx) o = up.fx == 4 ? accept_kitput(b) : up.fx == 3 ? accept_light(b) : up.fx == 2 ? accept_shput(b) : accept_fxput(b);
             else if (up.lw) o = put(b, accept_loopwrite());   /* build 140 */
             else {
                 const char *err = up.dw ? accept_datawrite() : accept_upload();
@@ -4288,6 +4411,7 @@ int main(void)
     fxreg_build();                                          /* v77: the modules the pedal knows (factory, installed) */
     scan_slots(&pk_nam);                                    /* the main loop loads the first saved ones */
     scan_slots(&pk_ir);
+    dr_kits_scan();
     lvl_init();                                             /* #98: the learned levels */
     amp_model = cab_ir = 0;
     x_init();                                               /* v58: the copies (their types' defaults) */
@@ -4329,6 +4453,8 @@ int main(void)
     if (audio_init()) { lcd_text(4, 100, "Audio clock did not lock", RGB565(255, 80, 60), 0, 2); lcd_flush_sync(); for (;;) { } }
     looper_init(&LP, &loop_mem[0][0], 2u * LOOP_CAP, loop_bk, LOOP_BK, loop_pre);   /* (build 140: one block) */
     drums_init(&DR);
+    dr_ready = 1;
+    dr_kit_sync();
     audio_set_processor2(proc);
     audio_set_watch(hang_watch);
     audio_set_tick(input_tick);

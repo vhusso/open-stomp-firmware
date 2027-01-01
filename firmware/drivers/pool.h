@@ -17,7 +17,7 @@
 #pragma once
 #include <stdint.h>
 
-enum { POOL_FREE, POOL_FX, POOL_SHELL, POOL_NAM, POOL_IR, POOL_LIGHT, POOL_KEPT, POOL_NOT };   /* KEPT: lists, settings; NOT: not of the pool */
+enum { POOL_FREE, POOL_FX, POOL_SHELL, POOL_NAM, POOL_IR, POOL_LIGHT, POOL_KEPT, POOL_NOT, POOL_KIT };   /* KEPT: lists, settings; NOT: not of the pool */
 #define POOL_LO    0x200u                                  /* the sectors a map has: flash 0x00200000 .. 0x00F58000 */
 #define POOL_HI    0xF58u
 #define POOL_ITEMS 900
