@@ -138,6 +138,8 @@ Run steps 1 to 3 before you open a pull request.
 
 ### Other tools for checking a change
 
+- **Compare NAM performance and memory.** The [performance suite](tests/perf/README.md) builds two commits,
+  checks the effect chain and audio, and reports changes in ARM instruction counts and available memory.
 - **Hear it.** `firmware/harness/build/harness in.wav out.wav [key=value ...]` plays a recording through the DSP
   chain (the first lines of `harness/main.cpp` list the keys). For an SDK effect, `tools/osfx.py run`.
 - **See it.** `tools/guide_screens.py` (without `--check`) draws the guide's pictures from the real firmware in the
