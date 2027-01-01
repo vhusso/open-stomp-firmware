@@ -1,0 +1,7 @@
+Available bytes after linker reserves (USB is a DMA boundary, not extra RAM)
+ELF                         ITCM      DTCM     OCRAM       USB       RES     SDRAM     tuner    looper
+stock.elf                  1,024       108    37,156     3,640       804   148,368    48,792    12,288
+ui.elf                     2,688       892    36,348     3,640       884   148,368    48,792    12,288
+core.elf                   3,712       892    36,348     3,640       884   148,368    48,792    12,288
+room.elf                   3,712     9,548    27,696     3,640       884   148,368    48,792    12,288
+all.elf                    2,816     9,548    27,696     3,640       884   148,368    48,792    12,288

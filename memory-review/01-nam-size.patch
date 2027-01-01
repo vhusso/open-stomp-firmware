@@ -1,0 +1,43 @@
+--- a/firmware/dsp/nam_a2.cpp
++++ b/firmware/dsp/nam_a2.cpp
+@@ -51,9 +51,10 @@
+ alignas(8) float arena0[ARENA0];
+ alignas(8) float weights1_dtcm[DTCM_W1];
+ __attribute__((section(".ocram.nam1"), aligned(8))) float arena1[ARENA];
+-Eng eng0;                              /* (zero-initialized, so not in .data: E() points them at their arenas) */
+-Eng eng1;                              /* in DTCM so A_, Z_, HS_, hring, and Layer descriptors run zero-wait-state */
+-Eng &E(int e)
++Eng eng0{};                              /* (zero-initialized, so not in .data: E() points them at their arenas) */
++Eng eng1{};                              /* in DTCM so A_, Z_, HS_, hring, and Layer descriptors run zero-wait-state */
++// Share lazy arena setup across entry points to conserve ITCM.
++[[gnu::noinline]] Eng &E(int e)
+ {
+     Eng &g = e == 1 ? eng1 : eng0;
+     if (!g.arena) {
+@@ -478,7 +479,7 @@
+ 
+ } // namespace
+ 
+-static int nam_check(const void *blob, size_t len, uint32_t cap)
++[[gnu::cold]] static int nam_check(const void *blob, size_t len, uint32_t cap)
+ {
+     const uint8_t *p = (const uint8_t *)blob;
+     if (len < 60 || p[0] != 'O' || p[1] != 'S' || p[2] != 'N' || p[3] != 'M' || rd32(p + 4) != 1) return -1;
+@@ -501,7 +502,7 @@
+ /* An uploaded model must fit either Amp: Amp 1 has the smaller arena. */
+ extern "C" int nam_validate(const void *blob, size_t len) { return nam_check(blob, len, ARENA0); }
+ 
+-extern "C" int nam_load_at(int en, const void *blob, size_t len)
++extern "C" [[gnu::cold]] int nam_load_at(int en, const void *blob, size_t len)
+ {
+     int e = nam_check(blob, len, ARENA);                         /* (everything below may rely on its checks) */
+     if (e) return e;
+@@ -583,7 +584,7 @@
+     return g.arena + used;
+ }
+ 
+-extern "C" void nam_reset_at(int en)
++extern "C" [[gnu::cold]] void nam_reset_at(int en)
+ {
+     if (!E(en).M.loaded) return;
+     nam_clear_at(en);

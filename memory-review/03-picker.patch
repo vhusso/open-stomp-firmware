@@ -1,0 +1,42 @@
+--- a/firmware/apps/v7-ui/main.c
++++ b/firmware/apps/v7-ui/main.c
+@@ -287,8 +287,8 @@
+     /* Model / Variant (v37): slots named "Model | Variant" are grouped; the Amp / Cab page shows a Model list and,
+      * when the model has more than one, a Variant list. These are views of *sel (the slot: what presets store). */
+     volatile float *gsel, *vsel;                          /* the Model and Variant rows' values */
+-    int8_t gof[M_COUNT];                                  /* each entry's model (-1: empty) */
+-    int8_t ghead[M_COUNT];                                /* each model's first entry */
++    int8_t *gof;                                          /* each entry's model (-1: empty) */
++    int8_t *ghead;                                        /* each model's first entry */
+     int ng, g_seen, v_seen;
+     /* build 139: the second Amp's / Cab's picker: its engine (1), and the first's picker, whose slot list and USB entry
+      * it shares (copied in by pk_update); it loads only while its block is in the chain (inst) */
+@@ -296,18 +296,24 @@
+     struct picker *main;
+     int inst;
+ };
++/* Scratch populated by pk_groups. Avoid keeping four zero-filled copies in the app image. */
++static int8_t model_index[4][M_COUNT] OCRAM_BUF, model_head[4][M_COUNT] OCRAM_BUF;
+ static struct slot_info nam_slots[SLOT_COUNT] OCRAM_BUF, ir_slots[SLOT_COUNT] OCRAM_BUF;
+ static volatile float amp_grp, amp_var, cab_grp, cab_var;   /* (UI only: not preset keys) */
+-static struct picker pk_nam = {.kind = SLOT_KIND_NAM, .sel = &amp_model, .gsel = &amp_grp, .vsel = &amp_var, .usb_image = usb_nam_image,
++static struct picker pk_nam = {.gof = model_index[0], .ghead = model_head[0],
++                               .kind = SLOT_KIND_NAM, .sel = &amp_model, .gsel = &amp_grp, .vsel = &amp_var, .usb_image = usb_nam_image,
+                                .usb_cap = NAM_IMAGE_MAX, .usb_label = "USB (empty)", .slot = nam_slots, .loaded = -1};
+-static struct picker pk_ir = {.kind = SLOT_KIND_IR, .sel = &cab_ir, .gsel = &cab_grp, .vsel = &cab_var, .usb_image = usb_ir_image,
++static struct picker pk_ir = {.gof = model_index[1], .ghead = model_head[1],
++                               .kind = SLOT_KIND_IR, .sel = &cab_ir, .gsel = &cab_grp, .vsel = &cab_var, .usb_image = usb_ir_image,
+                               .usb_cap = IR_IMAGE_MAX, .usb_label = "USB (empty)", .slot = ir_slots, .loaded = -1};
+ static volatile float x_type[DSP_NX], xk[DSP_NX][DSP_XK];   /* (v58's copies' values, below) */
+ static volatile float amp2_grp, amp2_var, cab2_grp, cab2_var;
+-static struct picker pk_nam2 = {.kind = SLOT_KIND_NAM, .sel = &x_type[DSP_AMP2], .gsel = &amp2_grp, .vsel = &amp2_var,
++static struct picker pk_nam2 = {.gof = model_index[2], .ghead = model_head[2],
++                               .kind = SLOT_KIND_NAM, .sel = &x_type[DSP_AMP2], .gsel = &amp2_grp, .vsel = &amp2_var,
+                                 .usb_image = usb_nam_image, .usb_cap = NAM_IMAGE_MAX, .usb_label = "USB (empty)",
+                                 .slot = nam_slots, .loaded = -1, .eng = 1, .main = &pk_nam, .inst = DSP_X0 + DSP_AMP2};
+-static struct picker pk_ir2 = {.kind = SLOT_KIND_IR, .sel = &x_type[DSP_CAB2], .gsel = &cab2_grp, .vsel = &cab2_var,
++static struct picker pk_ir2 = {.gof = model_index[3], .ghead = model_head[3],
++                               .kind = SLOT_KIND_IR, .sel = &x_type[DSP_CAB2], .gsel = &cab2_grp, .vsel = &cab2_var,
+                                .usb_image = usb_ir_image, .usb_cap = IR_IMAGE_MAX, .usb_label = "USB (empty)",
+                                .slot = ir_slots, .loaded = -1, .eng = 1, .main = &pk_ir, .inst = DSP_X0 + DSP_CAB2};
+ static struct picker *last_upload = &pk_nam;              /* what "save N" stores */

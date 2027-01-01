@@ -1,0 +1,30 @@
+--- a/firmware/apps/common/app.ld
++++ b/firmware/apps/common/app.ld
+@@ -33,10 +33,14 @@
+     } > ITCM
+     .data : { __data_start = .; *(.data*) . = ALIGN(4); __data_end = .; } > DTCM AT > ITCM
+     __data_load = LOADADDR(.data);
+-    .bss (NOLOAD) : { __bss_start = .; *(.bss*) *(COMMON) . = ALIGN(4); __bss_end = .; } > DTCM
+     /* (the controller's queue heads first: they need 2 KB alignment, which after the others left a 1 KB hole) */
+     .usbram (NOLOAD) : { __usbram_start = .; *dcd_ci_hs.o(.usbram*) *(.usbram*) . = ALIGN(4); __usbram_end = .; } > OCRAM
+-    .ocram (NOLOAD) : { . = ALIGN(8); __ocram_start = .; *(.ocram*) . = ALIGN(4); __ocram_end = .; } > OCRAM   /* zeroed at start (build 109) */
++    .ocram (NOLOAD) : { . = ALIGN(8); __ocram_start = .; *(.ocram*)
++        /* CPU-only TinyUSB FIFOs and class state. DMA buffers stay in .usbram.
++         * Match before .bss so startup clears these with the cached OCRAM data. */
++        *(.bss._cdcd_itf .bss._midid_itf .bss.ep_in_sw_buf .bss.ep_out_sw_buf)
++        . = ALIGN(4); __ocram_end = .; } > OCRAM   /* zeroed at start (build 109) */
++    .bss (NOLOAD) : { __bss_start = .; *(.bss*) *(COMMON) . = ALIGN(4); __bss_end = .; } > DTCM
+     .sdram (NOLOAD) : { . = ALIGN(8); *(.sdram*) . = ALIGN(4); } > SDRAM     /* not zeroed: users clear what they use */
+     .tuner 0x80200000 (NOLOAD) : { *(.tuner*) . = ALIGN(4); } > SDRAM     /* v39: its own 1 MB (MPU region 11, write-back) */
+     /* v75: 0x80300000 .. 0x80700000 is the effect modules' RAM (drivers/fxmods.h; MPU region 15) */
+--- a/firmware/usb/tusb_config.h
++++ b/firmware/usb/tusb_config.h
+@@ -33,7 +33,7 @@
+  * subslots, one packet per 1 ms, max 49 frames (392 bytes). Playback is asynchronous with an explicit
+  * feedback endpoint (FIFO-count method: TinyUSB holds the playback FIFO near half full). Recording packets
+  * are 47/48/49 frames from the FIFO level (flow control). Transfers complete in the USB interrupt, so the
+- * main loop's pace (LCD, flash) doesn't matter to audio. Software FIFOs are CPU-only (DTCM); the
++ * main loop's pace (LCD, flash) doesn't matter to audio. Software FIFOs are CPU-only (OCRAM); the
+  * endpoints' linear buffers are DMA buffers (CFG_TUSB_MEM_SECTION, OCRAM). */
+ #define CFG_TUD_AUDIO                         1
+ #define USB_AUDIO_RATE                        48000

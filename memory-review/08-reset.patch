@@ -1,0 +1,73 @@
+--- a/firmware/dsp/nam_a2.cpp
++++ b/firmware/dsp/nam_a2.cpp
+@@ -647,6 +647,36 @@
+ extern "C" [[gnu::cold]] void nam_reset_at(int en)
+ {
+     if (!E(en).M.loaded) return;
++    // For the single feed-forward C=3 stack, a constant input gives constant
++    // history in each layer once its lookback has elapsed. Fill that history
++    // directly, retaining the write indices of the reference silent prewarm.
++    Model &m = E(en).M;
++    if (m.C == 3) {
++        const uint32_t t = nam_rf_at(en);
++        float a[3], hs[3] = {};
++        for (int c = 0; c < 3; ++c) a[c] = m.rech_w[c] * 0.0f;
++        for (int l = 0; l < m.L; ++l) {
++            Layer &ly = m.layers[l];
++            for (uint32_t j = 0; j < ly.size_c; j += 3)
++                for (int c = 0; c < 3; ++c) ly.ring[j + c] = a[c];
++            ly.wp_c = (t * 3u) % ly.size_c;
++            float z[3];
++            taps1(ly, 3, 0, 0.0f, z);
++            for (int c = 0; c < 3; ++c) {
++                z[c] = z[c] > 0.0f ? z[c] : ly.slope * z[c];
++                hs[c] += z[c];
++            }
++            for (int o = 0; o < 3; ++o) {
++                float v = a[o] + ly.l1_b[o];
++                for (int c = 0; c < 3; ++c) v += ly.l1_w[3 * o + c] * z[c];
++                a[o] = v;
++            }
++        }
++        for (int j = 0; j < m.head_k - 1; ++j)
++            for (int c = 0; c < 3; ++c) m.hring[3 * j + c] = hs[c];
++        m.t = t;
++        return;
++    }
+     nam_clear_at(en);
+     /* prewarm: 1 + receptive field samples of silence, as NeuralAmpModelerCore does */
+     uint32_t left = nam_rf_at(en);
+diff --git a/firmware/harness/chain_check.cpp b/firmware/harness/chain_check.cpp
+index 016eec9..c4bd1fd 100644
+--- a/firmware/harness/chain_check.cpp
++++ b/firmware/harness/chain_check.cpp
+@@ -590,6 +590,29 @@ int main()
+         /* a small model (nam_a2.cpp's format): C 2, two layers (k 3, d 1 and 2), a 1-tap head */
+         auto put32 = [](std::vector<uint8_t> &b, uint32_t v) { for (int i = 0; i < 4; i++) b.push_back((uint8_t)(v >> 8 * i)); };
+         auto putf = [&](std::vector<uint8_t> &b, float f) { uint32_t v; memcpy(&v, &f, 4); put32(b, v); };
++        /* Compare C=3 reset after playing with an explicit silent prewarm. */
++        for (int hk : {1, 16, 32}) {
++            const int C = 3, L = 3, K = 3;
++            std::vector<uint8_t> b = {'O', 'S', 'N', 'M'};
++            put32(b, 1); put32(b, C); put32(b, L); put32(b, hk); putf(b, 1.0f); putf(b, 48000.0f);
++            b.resize(60);
++            for (int d : {1, 8, 64}) { put32(b, K); put32(b, d); putf(b, 0.1f); }
++            int nw = C + L * (K * C * C + C + C + C * C + C) + hk * C + 1;
++            for (int j = 0; j < nw; j++) putf(b, in[j]);
++            bool ok = true;
++            for (int e = 0; e < 2; e++) {
++                if (nam_load_at(e, b.data(), b.size())) { ok = false; continue; }
++                nam_clear_at(e);
++                std::vector<float> silence(nam_rf_at(e));
++                nam_process_at(e, silence.data(), silence.data(), (int)silence.size());
++                std::vector<float> ref(in.begin(), in.begin() + 513), got = ref;
++                nam_process_at(e, ref.data(), ref.data(), (int)ref.size());
++                nam_reset_at(e);
++                nam_process_at(e, got.data(), got.data(), (int)got.size());
++                if (memcmp(ref.data(), got.data(), ref.size() * sizeof(float))) ok = false;
++            }
++            check("C=3 reset matches silent prewarm in both engines, head taps", ok, hk);
++        }
+         std::vector<uint8_t> nm = {'O', 'S', 'N', 'M'};
+         const int C = 2, L = 2, K = 3, HK = 1;
+         put32(nm, 1); put32(nm, C); put32(nm, L); put32(nm, HK); putf(nm, 1.0f); putf(nm, 48000.0f);

@@ -1,0 +1,36 @@
+stock.elf
+emu_flash  PASS lines 473  FAIL lines 0
+SKIP  LUT = the stock app's tables (needs images/app1_master.bin, SORAN's image)
+emu_usb  PASS lines 1  FAIL lines 0
+emu_usb_audio  PASS lines 32  FAIL lines 0
+emu_overload  PASS lines 9  FAIL lines 0
+emu_mpu  PASS lines 11  FAIL lines 0
+emu_tuner  PASS lines 5  FAIL lines 0
+res_check  PASS lines 1  FAIL lines 0
+core.elf
+emu_flash  PASS lines 473  FAIL lines 0
+SKIP  LUT = the stock app's tables (needs images/app1_master.bin, SORAN's image)
+emu_usb  PASS lines 1  FAIL lines 0
+emu_usb_audio  PASS lines 32  FAIL lines 0
+emu_overload  PASS lines 9  FAIL lines 0
+emu_mpu  PASS lines 11  FAIL lines 0
+emu_tuner  PASS lines 5  FAIL lines 0
+res_check  PASS lines 1  FAIL lines 0
+room.elf
+emu_flash  PASS lines 473  FAIL lines 0
+SKIP  LUT = the stock app's tables (needs images/app1_master.bin, SORAN's image)
+emu_usb  PASS lines 1  FAIL lines 0
+emu_usb_audio  PASS lines 32  FAIL lines 0
+emu_overload  PASS lines 9  FAIL lines 0
+emu_mpu  PASS lines 11  FAIL lines 0
+emu_tuner  PASS lines 5  FAIL lines 0
+res_check  PASS lines 1  FAIL lines 0
+all.elf
+emu_flash  PASS lines 473  FAIL lines 0
+SKIP  LUT = the stock app's tables (needs images/app1_master.bin, SORAN's image)
+emu_usb  PASS lines 1  FAIL lines 0
+emu_usb_audio  PASS lines 32  FAIL lines 0
+emu_overload  PASS lines 9  FAIL lines 0
+emu_mpu  PASS lines 11  FAIL lines 0
+emu_tuner  PASS lines 5  FAIL lines 0
+res_check  PASS lines 1  FAIL lines 0

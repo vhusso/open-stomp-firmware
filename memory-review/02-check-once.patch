@@ -1,0 +1,24 @@
+--- a/firmware/dsp/nam_a2.cpp
++++ b/firmware/dsp/nam_a2.cpp
+@@ -504,7 +504,9 @@
+ 
+ extern "C" [[gnu::cold]] int nam_load_at(int en, const void *blob, size_t len)
+ {
+-    int e = nam_check(blob, len, ARENA);                         /* (everything below may rely on its checks) */
++    // Check the selected arena once. Amp 2 may store weights in DTCM,
++    // so the check including arena weights is conservative as before.
++    int e = nam_check(blob, len, en == 1 ? ARENA : ARENA0);
+     if (e) return e;
+     Eng &g = E(en);
+     Model &M = g.M;
+@@ -514,10 +516,6 @@
+     uint32_t nw = (uint32_t)(len - off) / 4;                     /* (the rest is exactly the weights) */
+     const bool use_dtcm_w1 = (en == 1 && nw <= (uint32_t)DTCM_W1);
+     const uint32_t arena_nw = use_dtcm_w1 ? 0u : ((nw + 1u) & ~1u);
+-    uint32_t need_pool = 0;
+-    for (int l = 0; l < L; l++)
+-        need_pool += ((rd32(p + 60 + (size_t)l * 12) - 1u) * rd32(p + 64 + (size_t)l * 12) + (uint32_t)MAXB) * (uint32_t)C;
+-    if (arena_nw + need_pool > g.arena_cap) return -5;
+     M.loaded = 0;
+     M.C = C; M.L = L; M.head_k = hk;
+     M.head_scale = rdf(p + 20); M.sample_rate = rdf(p + 24);

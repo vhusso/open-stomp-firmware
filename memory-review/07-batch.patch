@@ -1,0 +1,100 @@
+--- a/firmware/dsp/nam_a2.cpp
++++ b/firmware/dsp/nam_a2.cpp
+@@ -177,6 +177,60 @@
+         }
+         i_c += d_c;
+         if (i_c >= size_c) i_c -= size_c;
++    }
++}
++
++// Only the 2-, 4- and 8-channel paths use this helper.
++inline float residual_dot(float a, const float *w, const float *x, int C)
++{
++    a += w[0] * x[0];
++    a += w[1] * x[1];
++    if (C >= 4) {
++        a += w[2] * x[2];
++        a += w[3] * x[3];
++    }
++    if (C == 8) {
++        a += w[4] * x[4];
++        a += w[5] * x[5];
++        a += w[6] * x[6];
++        a += w[7] * x[7];
++    }
++    return a;
++}
++
++// Four independent frames share the same kernel weights. Each accumulator
++// visits taps and channels in the same order as taps1.
++#if defined(__GNUC__) && !defined(__clang__)
++[[gnu::noinline, gnu::optimize("O2")]]
++#endif
++static void taps4(const Layer &ly, int C, uint32_t p, const float *in, float *z)
++{
++    for (int o = 0; o < C; ++o) {
++        const float bias = ly.conv_b[o], mix = ly.mix_w[o];
++        for (int u = 0; u < 4; ++u) z[u * C + o] = bias + mix * in[u];
++    }
++    const float *w = ly.conv_w;
++    for (int j = 0; j < ly.k; ++j) {
++        const float *h[4];
++        uint32_t q = p;
++        for (int u = 0; u < 4; ++u) {
++            h[u] = ly.ring + q;
++            q += C;
++            if (q >= ly.size_c) q -= ly.size_c;
++        }
++        for (int o = 0; o < C; ++o) {
++            float a = z[o], b = z[o + C], c = z[o + 2 * C], d = z[o + 3 * C];
++            for (int i = 0; i < C; ++i) {
++                const float v = *w++;
++                a += v * h[0][i];
++                b += v * h[1][i];
++                c += v * h[2][i];
++                d += v * h[3][i];
++            }
++            z[o] = a; z[o + C] = b; z[o + 2 * C] = c; z[o + 3 * C] = d;
++        }
++        p += ly.d_c;
++        if (p >= ly.size_c) p -= ly.size_c;
+     }
+ }
+ 
+@@ -401,7 +455,7 @@
+ }
+ 
+ #if defined(__GNUC__) && !defined(__clang__)
+-[[gnu::noinline, gnu::optimize("Os")]]
++[[gnu::noinline, gnu::optimize("O2")]]
+ #endif
+ void run_cold(Eng &e, int C, const float *in, float *out, int n)
+ {
+@@ -429,7 +483,14 @@
+                 left -= chunk; src += chunk; dst = ly.ring; chunk = left;
+             }
+             uint32_t p_c = wp_c;
+-            for (int s = 0; s < b; s++) {
++            int s = 0;
++            const uint32_t back = (uint32_t)(ly.k - 1) * ly.d_c;
++            for (; s + 4 <= b; s += 4) {
++                taps4(ly, C, wrapped_c(ly, p_c, back), in + s, Z + s * C);
++                p_c += 4 * C;
++                if (p_c >= size_c) p_c -= size_c;
++            }
++            for (; s < b; s++) {
+                 taps1(ly, C, p_c, in[s], Z + s * C);
+                 p_c += (uint32_t)C;
+                 if (p_c >= size_c) p_c -= size_c;
+@@ -444,9 +505,10 @@
+                     act[c] = v;
+                     HS[s2 * C + c] += v;
+                 }
++                if (l + 1 == m.L) continue;  // Only HS feeds the head. No next layer reads A.
+                 for (int o = 0; o < C; o++) {
+                     float acc = A[s2 * C + o] + ly.l1_b[o];
+-                    for (int i = 0; i < C; i++) acc += ly.l1_w[o * C + i] * act[i];
++                    acc = residual_dot(acc, ly.l1_w + o * C, act, C);
+                     A[s2 * C + o] = acc;
+                 }
+             }
