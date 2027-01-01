@@ -53,7 +53,8 @@ def environment(fw, fixtures, full):
     flags = output("make", "-s", "print-CPU", "print-CFLAGS", "print-CXXFLAGS", "print-LDFLAGS",
                    "print-UI_SMALL", "print-NEWUI_OPT", cwd=fw)
     # Include the target-specific override (currently -O3), which print-CXXFLAGS omits.
-    nam_command = output("make", "-n", "-B", "OUT=build", "build/dsp/nam_a2.o", cwd=fw).splitlines()[-1]
+    nam_command = output("make", "--no-print-directory", "-n", "-B", "OUT=build",
+                         "build/dsp/nam_a2.o", cwd=fw).splitlines()[-1]
     return {
         "mode": "full" if full else "smoke",
         "cpu": "Unicorn Cortex-M7 Thumb UC_HOOK_CODE",
@@ -65,8 +66,11 @@ def environment(fw, fixtures, full):
         "flags": flags.splitlines(), "nam_command": nam_command,
         "makefile": sha256((fw / "Makefile").read_bytes()).hexdigest(),
         "fixtures": {key: sha256(value).hexdigest() for key, value in fixtures.items()},
-        "measurement": {key: sha256((HERE / key).read_bytes()).hexdigest()
-                        for key in ("arm.py", "nam.py", "memory.py", "run.py")},
+        "measurement": {
+            **{key: sha256((HERE / key).read_bytes()).hexdigest()
+               for key in ("arm.py", "nam.py", "memory.py", "run.py")},
+            "emu_chain_alloc.py": sha256((HERE.parent / "emu_chain_alloc.py").read_bytes()).hexdigest(),
+        },
     }
 
 
@@ -104,7 +108,12 @@ def measure(rev, patches, fixtures, args, path, baseline=None):
             # Start the long A2 prewarms first so they overlap the smaller fixtures.
             order = sorted(fixtures, key=lambda key: key != "A2")
             cases = {k: pool.submit(nam.measure, elf, k, fixtures[k], args.full) for k in order}
-            results = {k: job.result() for k, job in cases.items()}
+            results = {}
+            for k, job in cases.items():
+                try:
+                    results[k] = job.result()
+                except Exception as exc:
+                    raise RuntimeError(f"{k}: {exc}") from exc
         result = {"schema": compare.SCHEMA, "source": source, "environment": env, "memory": layout, "nam": results}
         compare.validate(result)
         save(args.output / path, result)
@@ -128,7 +137,8 @@ def main():
         parser.error("--jobs must be positive")
     if args.warn_bytes < 0:
         parser.error("--warn-bytes must be nonnegative")
-    args.output.mkdir(parents=True, exist_ok=False)
+    if args.output.exists():
+        raise FileExistsError(f"output directory already exists: {args.output}")
     model = Path(output("sh", "tests/test_nam.sh"))
     if not model.is_absolute():
         model = ROOT / model
@@ -137,10 +147,11 @@ def main():
         parser.error("expected a 23-layer C3 A2 Lite fixture")
     fixtures = nam.models(blob, args.full)
     baseline = None
+    if args.reference:
+        baseline = compare.read(args.reference)
+    args.output.mkdir(parents=True, exist_ok=False)
     if args.base:
         baseline = measure(args.base, [], fixtures, args, "baseline.json")
-    elif args.reference:
-        baseline = compare.read(args.reference)
     candidate = measure(args.rev, args.patch, fixtures, args, "candidate.json", baseline)
     if baseline:
         compare.report(baseline, candidate, args, args.output)

@@ -2,7 +2,7 @@
 import struct
 
 from elftools.elf.elffile import ELFFile
-from unicorn import Uc, UC_ARCH_ARM, UC_HOOK_CODE, UC_MODE_MCLASS, UC_MODE_THUMB
+from unicorn import Uc, UcError, UC_ARCH_ARM, UC_HOOK_CODE, UC_MODE_MCLASS, UC_MODE_THUMB
 from unicorn.arm_const import (UC_ARM_REG_C1_C0_2, UC_ARM_REG_LR, UC_ARM_REG_PC,
                                UC_ARM_REG_R0, UC_ARM_REG_SP, UC_CPU_ARM_CORTEX_M7)
 
@@ -69,7 +69,10 @@ class Machine:
         mu.reg_write(UC_ARM_REG_SP, self.stack)
         mu.reg_write(UC_ARM_REG_LR, STOP | 1)
         # A wall timeout avoids Unicorn's instruction limit bug in Thumb IT blocks (tests/thumb_it.py).
-        mu.emu_start(pc | 1, STOP, timeout=120_000_000)
+        try:
+            mu.emu_start(pc | 1, STOP, timeout=120_000_000)
+        except UcError as exc:
+            raise RuntimeError(f"{name} faulted (pc={mu.reg_read(UC_ARM_REG_PC):#x}): {exc}") from exc
         end = mu.reg_read(UC_ARM_REG_PC)
         if end != STOP:
             raise RuntimeError(f"{name} did not return (pc={end:#x})")

@@ -5,6 +5,8 @@ requires reviewing this contract; unknown allocated sections fail closed.
 USB is part of OCRAM. DTCM stack capacity is a reservation, not a measured peak.
 """
 from collections import defaultdict
+from pathlib import Path
+import sys
 
 from elftools.elf.elffile import ELFFile
 
@@ -32,13 +34,6 @@ LINKER_SYMBOLS = {
     '__usbram_start', '__usbram_end', '__ocram_start', '__ocram_end',
     '__stack_top', '__modcode_start', '__modcode_end', '__image_end',
 }
-# (slot, kind, type, name): the same dense chain used by memory-review/alloc.py.
-CHAIN = [
-    (0, 1, 3, "Yellow Dist"), (1, 1, 1, "Red Comp"), (2, 1, 2, "RS Comp"),
-    (3, 5, 3, "Phaser"), (4, 5, 0, "Chorus"), (5, 5, 6, "Rotary"),
-    (6, 6, 3, "Mod Delay"), (7, 6, 0, "Digital Delay"),
-    (9, 7, 2, "Plate"), (10, 7, 3, "Spring"),
-]
 
 
 def require(condition, message):
@@ -172,29 +167,22 @@ def inspect(elf):
 
 
 def allocation(path):
-    """Exercise the real allocator; effect startup is deliberately stubbed."""
-    from arm import Machine
+    """Exercise the real allocator via tests/emu_chain_alloc.py; effect startup is stubbed."""
+    tests_dir = str(Path(__file__).resolve().parents[1])
+    if tests_dir not in sys.path:
+        sys.path.insert(0, tests_dir)
+    import emu_chain_alloc
 
-    machine = Machine(path)
-    machine.stub('flash_read', 1)  # No external flash files; built-in effects remain available.
-    machine.stub('modfx_start', 0)  # Allocation-only: guest initialization is checked elsewhere.
-    machine.call('fxreg_build')
-    code_size = machine.call('fxmods_code_size')
-    require(machine.call('fxmods_ram_free') == EFFECT_RAM, 'unexpected initial effect RAM pool')
-    steps = []
-    for slot, kind, type_, name in CHAIN:
-        machine.call('fxh_want', slot, kind, type_)
-        machine.call('fxmods_poll')
-        state = machine.call('fxh_state', slot)
-        require(state == 2, f"effect-chain allocation failed: {name}, slot {slot}, state {state}")
-        code, ram = machine.call('fxmods_code_free'), machine.call('fxmods_ram_free')
-        require(0 <= code <= code_size and 0 <= ram <= EFFECT_RAM, 'invalid allocator capacity')
-        steps.append({'slot': slot, 'kind': kind, 'type': type_, 'name': name,
-                      'state': state, 'free_code': code, 'free_ram': ram})
-    # Recheck earlier allocations: a later request must not evict an existing effect.
-    require(all(machine.call('fxh_state', slot) == 2 for slot, _, _, _ in CHAIN),
-            'effect-chain allocation evicted an earlier effect')
-    return {'mode': 'allocation-only; module startup stubbed', 'code_capacity': code_size, 'steps': steps}
+    res = emu_chain_alloc.run_chain(path)
+    code_size = res['code_capacity']
+    require(res['ram_capacity'] == EFFECT_RAM, 'unexpected initial effect RAM pool')
+    for step in res['steps']:
+        require(step['state'] == 2,
+                f"effect-chain allocation failed: {step['name']}, slot {step['slot']}, state {step['state']}")
+        require(0 <= step['free_code'] <= code_size and 0 <= step['free_ram'] <= EFFECT_RAM,
+                'invalid allocator capacity')
+    require(not res['evicted'], 'effect-chain allocation evicted an earlier effect')
+    return {'mode': 'allocation-only; module startup stubbed', 'code_capacity': code_size, 'steps': res['steps']}
 
 
 def measure(path):

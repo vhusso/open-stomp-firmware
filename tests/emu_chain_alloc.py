@@ -12,7 +12,7 @@ import struct
 import sys
 
 from elftools.elf.elffile import ELFFile
-from unicorn import UC_ARCH_ARM, UC_MODE_MCLASS, UC_MODE_THUMB, Uc
+from unicorn import UC_ARCH_ARM, UC_MODE_MCLASS, UC_MODE_THUMB, Uc, UcError
 from unicorn.arm_const import (UC_ARM_REG_C1_C0_2, UC_ARM_REG_LR, UC_ARM_REG_PC,
                                UC_ARM_REG_R0, UC_ARM_REG_SP, UC_CPU_ARM_CORTEX_M7)
 
@@ -27,16 +27,8 @@ CHAIN = [
 ]
 
 
-def main():
-    path = sys.argv[1] if len(sys.argv) > 1 else "firmware/build/v7-ui.elf"
-    ok = True
-
-    def check(label, cond, detail=""):
-        nonlocal ok
-        if not cond:
-            ok = False
-        print(f"{'PASS' if cond else 'FAIL'}  {label}" + (f" ({detail})" if detail else ""))
-
+def run_chain(path, chain=CHAIN, timeout_us=30_000_000):
+    """Run the real firmware allocator over chain (module startup stubbed) and return step measurements."""
     mu = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
     mu.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_M7)
     mu.reg_write(UC_ARM_REG_C1_C0_2, 0xF << 20)
@@ -60,9 +52,12 @@ def main():
         mu.reg_write(UC_ARM_REG_SP, stack)
         mu.reg_write(UC_ARM_REG_LR, STOP | 1)
         # Wall timeout avoids Unicorn's instruction-limit bug in Thumb IT blocks (tests/thumb_it.py).
-        mu.emu_start(pc | 1, STOP, timeout=30_000_000)
+        try:
+            mu.emu_start(pc | 1, STOP, timeout=timeout_us)
+        except UcError as exc:
+            raise RuntimeError(f"{name} faulted (pc={mu.reg_read(UC_ARM_REG_PC):#x}): {exc}") from exc
         if mu.reg_read(UC_ARM_REG_PC) != STOP:
-            sys.exit(f"FAIL  {name} did not return (pc={mu.reg_read(UC_ARM_REG_PC):#x})")
+            raise RuntimeError(f"{name} did not return (pc={mu.reg_read(UC_ARM_REG_PC):#x})")
         return mu.reg_read(UC_ARM_REG_R0)
 
     def call(name, *args):
@@ -80,27 +75,58 @@ def main():
 
     expected_code = sym["__modcode_end"] - sym["__modcode_start"]
     call("fxreg_build")
-    code_size = call("fxmods_code_size")
-    ram_start = call("fxmods_ram_free")
-    check("allocator capacity matches linker symbols",
-          code_size == expected_code and ram_start == EFFECT_RAM,
-          f"code={code_size} B, ram={ram_start} B")
+    code_capacity = call("fxmods_code_size")
+    ram_capacity = call("fxmods_ram_free")
 
-    failed = []
-    for slot, kind, type_, name in CHAIN:
+    steps = []
+    for slot, kind, type_, name in chain:
         call("fxh_want", slot, kind, type_)
         call("fxmods_poll")
         state = call("fxh_state", slot)
-        if state != 2:
-            failed.append(f"{name} slot {slot} state {state}")
-    code_free = call("fxmods_code_free")
-    ram_free = call("fxmods_ram_free")
-    check("dense ten-effect chain fits in effect ITCM and RAM",
-          not failed and 0 <= code_free <= code_size and 0 <= ram_free <= EFFECT_RAM,
-          ", ".join(failed) if failed else f"code_free={code_free} B, ram_free={ram_free} B")
+        code = call("fxmods_code_free")
+        ram = call("fxmods_ram_free")
+        steps.append({"slot": slot, "kind": kind, "type": type_, "name": name,
+                      "state": state, "free_code": code, "free_ram": ram})
 
-    evicted = [name for slot, _, _, name in CHAIN if call("fxh_state", slot) != 2]
-    check("later effects do not evict earlier slots", not evicted, ", ".join(evicted))
+    evicted = [name for slot, _, _, name in chain if call("fxh_state", slot) != 2]
+    return {
+        "expected_code": expected_code,
+        "code_capacity": code_capacity,
+        "ram_capacity": ram_capacity,
+        "steps": steps,
+        "evicted": evicted,
+    }
+
+
+def main():
+    path = sys.argv[1] if len(sys.argv) > 1 else "firmware/build/v7-ui.elf"
+    ok = True
+
+    def check(label, cond, detail=""):
+        nonlocal ok
+        if not cond:
+            ok = False
+        print(f"{'PASS' if cond else 'FAIL'}  {label}" + (f" ({detail})" if detail else ""))
+
+    try:
+        res = run_chain(path)
+    except RuntimeError as exc:
+        sys.exit(f"FAIL  {exc}")
+
+    code_size = res["code_capacity"]
+    ram_start = res["ram_capacity"]
+    check("allocator capacity matches linker symbols",
+          code_size == res["expected_code"] and ram_start == EFFECT_RAM,
+          f"code={code_size} B, ram={ram_start} B")
+
+    failed = [f"{s['name']} slot {s['slot']} state {s['state']}" for s in res["steps"] if s["state"] != 2]
+    bounds_ok = all(0 <= s["free_code"] <= code_size and 0 <= s["free_ram"] <= EFFECT_RAM for s in res["steps"])
+    last = res["steps"][-1]
+    check("dense ten-effect chain fits in effect ITCM and RAM",
+          not failed and bounds_ok,
+          ", ".join(failed) if failed else f"code_free={last['free_code']} B, ram_free={last['free_ram']} B")
+
+    check("later effects do not evict earlier slots", not res["evicted"], ", ".join(res["evicted"]))
     sys.exit(0 if ok else 1)
 
 
