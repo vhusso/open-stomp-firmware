@@ -1,0 +1,9 @@
+main 2 PASS
+main 3 PASS
+main 4 PASS
+main 8 PASS
+candidate 2 PASS
+candidate 3 PASS
+candidate 4 PASS
+candidate 8 PASS
+680 cases 47160 samples

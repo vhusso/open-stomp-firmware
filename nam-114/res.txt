@@ -1,0 +1,1 @@
+PASS  14 interrupt roots, 147 functions reachable, none reads the resource area (crash screen allowed: app_fault_report, crash_draw, hang_watch); 17 indirect calls in GPR_IRQ_IRQHandler, dcd_event_handler, drums_process, dsp_process, fault_entry, modfx_enter, queue_event, sai1_irq, sof_event_handler
