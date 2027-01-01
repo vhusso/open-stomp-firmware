@@ -1908,7 +1908,7 @@ static const uint8_t fsx_kind[] = {1, 1, 4, 4, 5, 5, 6, 6, 7, 8}, fsx_n[] = {2, 
 #define FS_PP         (FS_X0 + (int)sizeof fsx_n)          /* build 117 (#57): Per Preset (fsmap.h) */
 #define FS_LAST       FS_PP
 _Static_assert(FS_PP == 29, "s_fs_r's default is Per Preset");
-static int sidx(volatile float *v);
+__attribute__((noinline)) static int sidx(volatile float *v);
 /* what footswitch side does now, by the mode (a job number as lab_fs's) */
 __attribute__((noipa)) static int fs_job(int side)          /* noipa: tests call it */
 {
@@ -2878,7 +2878,8 @@ static float set_saved[NSKEYS] OCRAM_BUF, set_seen[NSKEYS] OCRAM_BUF, set_defaul
 static uint32_t tap_last = 0x80000000u, tap_beat, tap_iv[3];   /* tap tempo (tap_tempo) */
 static int tap_n;
 
-static int sidx(volatile float *v) { return (int)(*v + 0.5f); }
+/* Reuse the conversion across Settings and the main loop. */
+__attribute__((noinline)) static int sidx(volatile float *v) { return (int)(*v + 0.5f); }
 static int scenes_in_preset(void)                          /* the preset has scenes (saved or being made), or one is in use */
 {
     if (scene_vals || scene_cur) return 1;
@@ -2949,30 +2950,32 @@ static void db_follow(const volatile float *db, float *seen, volatile float *gai
 #define shells_poll() ((void)0)
 #define shells_go(o) ((void)(o))
 #endif
+__attribute__((noinline)) static int setting_on(const volatile float *setting) { return *setting > 0.5f; }
+
 __attribute__((noipa)) static void prefs_apply(void)       /* every main-loop pass: cheap, and the UI copies (tests call it) */
 {
     shells_poll();
     struct ui_prefs p = {
-        .name_size = (uint8_t)sidx(&s_name_size), .tiles = (uint8_t)sidx(&s_tiles), .show_bar = s_bar > 0.5f,
-        .show_dsp = s_dsp > 0.5f, .battery = (uint8_t)sidx(&s_battery), .msg_ticks = msg_ticks_tab[sidx(&s_msg) & 3],
+        .name_size = (uint8_t)sidx(&s_name_size), .tiles = (uint8_t)sidx(&s_tiles), .show_bar = setting_on(&s_bar),
+        .show_dsp = setting_on(&s_dsp), .battery = (uint8_t)sidx(&s_battery), .msg_ticks = msg_ticks_tab[sidx(&s_msg) & 3],
         .accel = (uint8_t)sidx(&s_accel), .hold_move = sidx(&s_hold) > 0, .list_load = (uint8_t)sidx(&s_list_load),
-        .module_toggle = (uint8_t)sidx(&s_module), .wrap = s_wrap > 0.5f, .set_list = sidx(&s_set_order) == 1, .fs = {(uint8_t)fs_job(0), (uint8_t)fs_job(1)},
+        .module_toggle = (uint8_t)sidx(&s_module), .wrap = setting_on(&s_wrap), .set_list = sidx(&s_set_order) == 1, .fs = {(uint8_t)fs_job(0), (uint8_t)fs_job(1)},
         .bpm = (uint16_t)(tap_beat ? 60000u / tap_beat : 0u),
         /* Home's scene boxes: always (Settings), or once the preset has scenes, one is in use, or a footswitch picks them */
         .fs_blk = {(uint8_t)(fs_target(fs_job(0)) + 1), (uint8_t)(fs_target(fs_job(1)) + 1)},   /* build 115 */
         .scene = (uint8_t)(s_show_scn < 0.5f || scene_job(fs_job(0)) || scene_job(fs_job(1))
                            || scenes_in_preset() ? scene_cur + 1 : 0),
-        .fs_mode = (uint8_t)(sidx(&s_fs_mode) + 1), .list_hold = s_list_hold > 0.5f, .fs_tag_bg = fs_tag_rgb(),
-        .edited_word = s_edited_word > 0.5f,
+        .fs_mode = (uint8_t)(sidx(&s_fs_mode) + 1), .list_hold = setting_on(&s_list_hold), .fs_tag_bg = fs_tag_rgb(),
+        .edited_word = setting_on(&s_edited_word),
 #ifdef OPENSTOMP_CUSTOM_HOME
         .live = UI_NEW && s_home > 1.5f, .compare = (uint8_t)cmp_on, .scene_name = scene_label,
-        .ask_edits = s_ask_edits > 0.5f,
+        .ask_edits = setting_on(&s_ask_edits),
 #endif
-        .perf = s_home < 0.5f || s_home > 1.5f, .names = s_tile_names > 0.5f, .load_each = s_turn_load > 0.5f,   /* #79 */
-        .dials = s_dials < 0.5f, .dial_pos = s_dial_pos > 0.5f, .dbl_def = s_dbl_def > 0.5f,                                 /* build 154 */
+        .perf = s_home < 0.5f || s_home > 1.5f, .names = setting_on(&s_tile_names), .load_each = setting_on(&s_turn_load),   /* #79 */
+        .dials = s_dials < 0.5f, .dial_pos = setting_on(&s_dial_pos), .dbl_def = setting_on(&s_dbl_def),                                 /* build 154 */
         .knob_only = (uint8_t)(UI_NEW ? (tiny ? UI_KO_ON | UI_KO_ICON | (sidx(&s_ko_menu) != 1 ? UI_KO_HOLD : 0) : UI_KO_ICON) :
                                tiny ? UI_KO_ON | (sidx(&s_ko_menu) != 2 ? UI_KO_ICON : 0) | (sidx(&s_ko_menu) != 1 ? UI_KO_HOLD : 0)
-                                      | (s_ko_btns > 0.5f ? UI_KO_BTNS : 0) : 0),          /* v62: the Tiny Stomp */
+                                      | (setting_on(&s_ko_btns) ? UI_KO_BTNS : 0) : 0),          /* v62: the Tiny Stomp */
     };
     for (int s = 0; s < 2; s++) p.fs_txt[s] = fsm_bar(s, fs_job(s) == FS_PP, &p.fs_st[s]);   /* build 117 (#57) */
     ui_set_prefs(&p);
@@ -2980,19 +2983,19 @@ __attribute__((noipa)) static void prefs_apply(void)       /* every main-loop pa
     db_follow(&s_in_trim, &t_in, &in_gain);
     db_follow(&s_rec_db, &t_rec, &rec_gain);
     db_follow(&s_loop_level, &t_loop, &loop_gain);
-    LP.after_rec_dub = s_loop_after > 0.5f;
+    LP.after_rec_dub = setting_on(&s_loop_after);
     LP.stop_mode = sidx(&s_loop_stop);                     /* build 140 */
     LP.fb = loop_decay_tab[sidx(&s_loop_decay) % 5];
-    LP.max_slots = s_loop_undo > 0.5f ? 2 : (int)LOOP_SLOTS;
-    LP.thresh = s_loop_auto > 0.5f ? LOOP_THRESH : 0.0f;
-    LP.rev = s_loop_rev > 0.5f; LP.half = s_loop_half > 0.5f;
+    LP.max_slots = setting_on(&s_loop_undo) ? 2 : (int)LOOP_SLOTS;
+    LP.thresh = setting_on(&s_loop_auto) ? LOOP_THRESH : 0.0f;
+    LP.rev = setting_on(&s_loop_rev); LP.half = setting_on(&s_loop_half);
     db_follow(&s_dr_level, &t_dr, &dr_gain);               /* v51: the drums */
     DR.pat = sidx(&s_dr_pat);
     /* one tempo, when Tempo follows tap: a tap (or MIDI clock) moves the Tempo setting; the setting moved (Settings,
      * USB) moves the tap tempo (not the delay's time: that is the preset's until the next tap) */
     static uint32_t t_tap;
     static float t_bpm = -1.0f;
-    int follow = s_dr_tap > 0.5f;
+    int follow = setting_on(&s_dr_tap);
     if (t_bpm < 0.0f) { t_bpm = s_dr_bpm; t_tap = tap_beat; }   /* (the first pass: as loaded, no change) */
     if (tap_beat != t_tap) {
         t_tap = tap_beat;
@@ -3010,9 +3013,9 @@ __attribute__((noipa)) static void prefs_apply(void)       /* every main-loop pa
     float bpm = follow && tap_beat ? 60000.0f / (float)tap_beat : s_dr_bpm;
     DR.bpm = bpm < 40.0f ? 40.0f : bpm > 240.0f ? 240.0f : bpm;   /* (as the setting: what plays is what shows) */
     rec_src = sidx(&s_rec_src);
-    out_st = s_out_stereo > 0.5f;
-    monitor = s_monitor > 0.5f ? 1.0f : 0.0f;
-    in_flat = s_in_flat > 0.5f ? 1.0f : 0.0f;
+    out_st = setting_on(&s_out_stereo);
+    monitor = setting_on(&s_monitor) ? 1.0f : 0.0f;
+    in_flat = setting_on(&s_in_flat) ? 1.0f : 0.0f;
     play_gain = s_play;
     gtr_gain = s_mix_gtr <= -39.5f ? 0.0f : db_gain(s_mix_gtr);   /* build 92 (#19): the Mixer's Guitar (-40: Off) */
 }
