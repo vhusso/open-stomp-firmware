@@ -526,7 +526,7 @@ void run_cold(Eng &e, int C, const float *in, float *out, int n)
         const float hb = m.head_b, hscale = m.head_scale;
         for (int s = 0; s < b; s++) {
             const uint32_t ts = t + (uint32_t)s;
-            float * __restrict__ hcur = m.hring + (ts & hmask) * C;
+            float *hcur = m.hring + (ts & hmask) * C;
             const float * __restrict__ hsp = HS + s * C;
             for (int c = 0; c < C; c++) hcur[c] = hsp[c];
             float y = hb;
