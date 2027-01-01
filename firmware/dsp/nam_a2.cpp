@@ -51,8 +51,8 @@ struct Eng {
 alignas(8) float arena0[ARENA0];
 alignas(8) float weights1_dtcm[DTCM_W1];
 __attribute__((section(".ocram.nam1"), aligned(8))) float arena1[ARENA];
-Eng eng0;                              /* (zero-initialized, so not in .data: E() points them at their arenas) */
-Eng eng1;                              /* in DTCM so A_, Z_, HS_, hring, and Layer descriptors run zero-wait-state */
+Eng eng0{};                            /* (zero-initialized, so not in .data: E() points them at their arenas) */
+Eng eng1{};                            /* in DTCM so A_, Z_, HS_, hring, and Layer descriptors run zero-wait-state */
 Eng &E(int e)
 {
     Eng &g = e == 1 ? eng1 : eng0;
@@ -554,7 +554,7 @@ void run_c3(Eng &e, const float *in, float *out, int n)
 
 } // namespace
 
-static int nam_check(const void *blob, size_t len, uint32_t cap)
+[[gnu::cold]] static int nam_check(const void *blob, size_t len, uint32_t cap)
 {
     const uint8_t *p = (const uint8_t *)blob;
     if (len < 60 || p[0] != 'O' || p[1] != 'S' || p[2] != 'N' || p[3] != 'M' || rd32(p + 4) != 1) return -1;
@@ -577,9 +577,9 @@ static int nam_check(const void *blob, size_t len, uint32_t cap)
 /* An uploaded model must fit either Amp: Amp 1 has the smaller arena. */
 extern "C" int nam_validate(const void *blob, size_t len) { return nam_check(blob, len, ARENA0); }
 
-extern "C" int nam_load_at(int en, const void *blob, size_t len)
+extern "C" [[gnu::cold]] int nam_load_at(int en, const void *blob, size_t len)
 {
-    int e = nam_check(blob, len, ARENA);                         /* (everything below may rely on its checks) */
+    int e = nam_check(blob, len, en == 1 ? ARENA : ARENA0);      /* (everything below may rely on its checks) */
     if (e) return e;
     Eng &g = E(en);
     Model &M = g.M;
@@ -589,10 +589,6 @@ extern "C" int nam_load_at(int en, const void *blob, size_t len)
     uint32_t nw = (uint32_t)(len - off) / 4;                     /* (the rest is exactly the weights) */
     const bool use_dtcm_w1 = (en == 1 && nw <= (uint32_t)DTCM_W1);
     const uint32_t arena_nw = use_dtcm_w1 ? 0u : ((nw + 1u) & ~1u);
-    uint32_t need_pool = 0;
-    for (int l = 0; l < L; l++)
-        need_pool += ((rd32(p + 60 + (size_t)l * 12) - 1u) * rd32(p + 64 + (size_t)l * 12) + (uint32_t)MAXB) * (uint32_t)C;
-    if (arena_nw + need_pool > g.arena_cap) return -5;
     M.loaded = 0;
     M.C = C; M.L = L; M.head_k = hk;
     M.head_scale = rdf(p + 20); M.sample_rate = rdf(p + 24);
