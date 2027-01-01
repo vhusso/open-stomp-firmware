@@ -23,18 +23,26 @@ Format (.oskit v1, little-endian, see firmware/dsp/drums.h):
     PCM payload (total_samples x 2 bytes):
         pcm[]           int16 mono 48 kHz
 
-Pure Python stdlib handles any WAV file (8/16/24/32-bit PCM, 32/64-bit float, any sample rate).
+Pure Python stdlib handles any WAV file (8/16/24/32-bit PCM, 32/64-bit float, 8-384 kHz).
 If `soundfile` is installed, FLAC/OGG/AIFF inputs are also supported.
 """
 import argparse
+import bz2
+import gzip
 import io
+import lzma
 import math
 import struct
 import tarfile
 import xml.etree.ElementTree as ET
 import zipfile
 import zlib
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+
+try:
+    from compression import zstd as _zstd
+except ImportError:
+    _zstd = None
 
 try:
     import soundfile as _sf
@@ -49,6 +57,7 @@ DEFAULT_GAINS = (1.10, 1.05, 0.72, 0.68, 0.95)
 DEFAULT_CHOKES = (0, 0, 1 << 3, 0, 0)                    # DR_HAT (2) chokes DR_OHAT (3)
 MAX_ARCHIVE_BYTES = 64 * 1024 * 1024                     # 64 MiB max .h2drumkit archive size
 MAX_TAR_SCAN_BYTES = 256 * 1024 * 1024                   # 256 MiB max decompressed tar stream scanned
+MAX_TAR_EXT_HEADER = 64 * 1024                           # 64 KiB max PAX / GNU longname header
 MAX_ARCHIVE_MEMBERS = 2048                               # max entries inspected in an archive
 MAX_XML_BYTES = 1 * 1024 * 1024                          # 1 MiB max drumkit.xml
 MAX_MEMBER_BYTES = 16 * 1024 * 1024                      # 16 MiB max single audio file / member
@@ -123,7 +132,10 @@ def read_wav_bytes(data: bytes):
             if not math.isfinite(v):
                 raise ValueError("WAV contains non-finite samples")
             acc += v
-        out.append(acc * inv_ch)
+        sample = acc * inv_ch
+        if not math.isfinite(sample):
+            raise ValueError("WAV contains non-finite samples")
+        out.append(sample)
     if not out:
         raise ValueError("empty WAV")
     return out, sr
@@ -339,6 +351,82 @@ def load_from_folder(folder: Path):
     return found
 
 
+class _SafeTarInfo(tarfile.TarInfo):
+    """TarInfo subclass rejecting oversized PAX / GNU longname extended headers before reading payload."""
+
+    def _proc_member(self, tf):
+        if self.type in (
+            tarfile.GNUTYPE_LONGNAME,
+            tarfile.GNUTYPE_LONGLINK,
+            tarfile.XHDTYPE,
+            tarfile.XGLTYPE,
+            tarfile.SOLARIS_XHDTYPE,
+        ) and self.size > MAX_TAR_EXT_HEADER:
+            raise ValueError(f"tar extended header exceeds limit ({self.size} > {MAX_TAR_EXT_HEADER} bytes)")
+        return super()._proc_member(tf)
+
+
+class _BoundedStream:
+    """File-like wrapper capping decompressed stream position and total bytes read."""
+
+    def __init__(self, f, max_pos: int, max_read: int):
+        self._f = f
+        self._max_pos = max_pos
+        self._max_read = max_read
+        self._read_total = 0
+
+    def read(self, n=-1):
+        if n is None or n < 0:
+            rem = self._max_read - self._read_total + 1
+            data = self._f.read(rem)
+        else:
+            if self._read_total + n > self._max_read:
+                data = self._f.read(max(0, self._max_read - self._read_total + 1))
+            else:
+                data = self._f.read(n)
+        self._read_total += len(data)
+        if self._read_total > self._max_read or self._f.tell() > self._max_pos:
+            raise ValueError(f"archive exceeds uncompressed scan limit ({self._max_pos} bytes)")
+        return data
+
+    def seek(self, offset, whence=io.SEEK_SET):
+        if whence == io.SEEK_SET:
+            target = offset
+        elif whence == io.SEEK_CUR:
+            target = self._f.tell() + offset
+        else:
+            target = self._f.seek(offset, whence)
+            if target > self._max_pos:
+                raise ValueError(f"archive exceeds uncompressed scan limit ({self._max_pos} bytes)")
+            return target
+        if target < 0:
+            raise ValueError("negative archive seek")
+        if target > self._max_pos:
+            raise ValueError(f"archive exceeds uncompressed scan limit ({self._max_pos} bytes)")
+        return self._f.seek(target, io.SEEK_SET)
+
+    def tell(self):
+        return self._f.tell()
+
+    def close(self):
+        self._f.close()
+
+
+def _open_tar_stream(path: Path):
+    """Open plain or compressed tar stream (gzip/bz2/xz/zstd) according to magic bytes."""
+    with path.open("rb") as probe:
+        magic = probe.read(8)
+    if magic.startswith(b"\x1f\x8b"):
+        return gzip.open(path, "rb")
+    if magic.startswith(b"BZh"):
+        return bz2.open(path, "rb")
+    if magic.startswith(b"\xfd7zXZ\x00"):
+        return lzma.open(path, "rb")
+    if _zstd is not None and magic.startswith(b"\x28\xb5\x2f\xfd"):
+        return _zstd.open(path, "rb")
+    return path.open("rb")
+
+
 def load_from_h2drumkit(path: Path):
     """Extract only drumkit.xml and up to 5 selected voices from a Hydrogen .h2drumkit (tar.gz/tar/zip)."""
     try:
@@ -356,14 +444,16 @@ def load_from_h2drumkit(path: Path):
         for norm, size in entries:
             if norm not in meta:
                 meta[norm] = size
-        xml_key = next((k for k in meta if Path(k).name == "drumkit.xml"), None)
+        meta_keys = sorted(meta)
+        xml_key = next((k for k in meta if PurePosixPath(k).name.lower() == "drumkit.xml"), None)
         selected = {}
         kit_name = path.stem
         if xml_key is not None:
             if meta[xml_key] > MAX_XML_BYTES:
                 raise ValueError(f"drumkit.xml exceeds size limit ({MAX_XML_BYTES} bytes)")
             xml_bytes = read_member(xml_key, MAX_XML_BYTES)
-            base_dir = str(Path(xml_key).parent)
+            parent = str(PurePosixPath(xml_key).parent)
+            base_dir = "" if parent in ("", ".") else parent
             try:
                 root = ET.fromstring(xml_bytes)
             except ET.ParseError as exc:
@@ -371,6 +461,14 @@ def load_from_h2drumkit(path: Path):
             nm = _child_text(root, "name")
             if nm:
                 kit_name = nm
+
+            def _unique_ci(target: str):
+                tl = target.lower()
+                hits = [k for k in meta_keys if k.lower() == tl]
+                if len(hits) > 1:
+                    raise ValueError(f"ambiguous case-insensitive sample reference {target!r} in drumkit.xml: {hits}")
+                return hits[0] if len(hits) == 1 else None
+
             for inst in _find_all_local(root, "instrument"):
                 iname = _child_text(inst, "name") or ""
                 idx = _match_voice_name(iname)
@@ -397,22 +495,30 @@ def load_from_h2drumkit(path: Path):
                     cand = _norm_member_path(chosen_fn)
                 except ValueError:
                     continue
-                # Resolve strictly: (1) exact relative to drumkit.xml, (2) exact normalized path, (3) unique suffix
-                rel = f"{base_dir}/{cand}" if base_dir not in ("", ".") else cand
+                # Resolve strictly: (1) relative to drumkit.xml, (2) archive path, (3) unique suffix (case-insensitive fallback per tier)
+                rel = f"{base_dir}/{cand}" if base_dir else cand
                 if rel in meta:
                     key = rel
-                elif cand in meta:
-                    key = cand
                 else:
-                    matches = [k for k in sorted(meta) if k.endswith("/" + cand)]
+                    key = _unique_ci(rel)
+                if key is None:
+                    if cand in meta:
+                        key = cand
+                    else:
+                        key = _unique_ci(cand)
+                if key is None:
+                    matches = [k for k in meta_keys if k.endswith("/" + cand)]
+                    if not matches:
+                        cl = "/" + cand.lower()
+                        matches = [k for k in meta_keys if k.lower().endswith(cl)]
                     if len(matches) > 1:
                         raise ValueError(f"ambiguous sample reference {cand!r} in drumkit.xml: {matches}")
                     key = matches[0] if len(matches) == 1 else None
                 if key is not None:
                     selected[idx] = key
         # Fallback: match member filenames directly using metadata only (still no decompression)
-        for k in sorted(meta):
-            p = Path(k)
+        for k in meta_keys:
+            p = PurePosixPath(k)
             if p.suffix.lower() not in audio_exts:
                 continue
             idx = _match_voice_name(p.stem)
@@ -423,8 +529,12 @@ def load_from_h2drumkit(path: Path):
         for idx, key in selected.items():
             if meta[key] > MAX_MEMBER_BYTES:
                 raise ValueError(f"{key} exceeds decompressed size limit ({MAX_MEMBER_BYTES} bytes)")
-            found[idx] = (Path(key).name, read_member(key, MAX_MEMBER_BYTES))
+            found[idx] = (PurePosixPath(key).name, read_member(key, MAX_MEMBER_BYTES))
         return kit_name, found
+
+    archive_errs = (tarfile.TarError, zipfile.BadZipFile, zlib.error, lzma.LZMAError, EOFError, RuntimeError, OSError)
+    if _zstd is not None and hasattr(_zstd, "ZstdError"):
+        archive_errs = archive_errs + (_zstd.ZstdError,)
 
     try:
         if zipfile.is_zipfile(path):
@@ -448,32 +558,37 @@ def load_from_h2drumkit(path: Path):
 
                 return _select_and_read(entries, _read_zip)
         else:
-            with tarfile.open(path, "r:*") as tf:
-                by_norm = {}
-                entries = []
-                count = 0
-                for m in tf:
-                    count += 1
-                    if count > MAX_ARCHIVE_MEMBERS:
-                        raise ValueError(f"archive exceeds member limit ({MAX_ARCHIVE_MEMBERS})")
-                    if m.offset_data + m.size > MAX_TAR_SCAN_BYTES:
-                        raise ValueError(f"archive exceeds uncompressed scan limit ({MAX_TAR_SCAN_BYTES} bytes)")
-                    if not m.isfile():
-                        continue
-                    norm = _norm_member_path(m.name)
-                    if norm not in by_norm:
-                        by_norm[norm] = m
-                        entries.append((norm, m.size))
+            raw_stream = _open_tar_stream(path)
+            bounded = _BoundedStream(raw_stream, MAX_TAR_SCAN_BYTES, MAX_TAR_SCAN_BYTES + 6 * MAX_MEMBER_BYTES)
+            try:
+                with tarfile.open(fileobj=bounded, mode="r:", tarinfo=_SafeTarInfo) as tf:
+                    by_norm = {}
+                    entries = []
+                    count = 0
+                    for m in tf:
+                        count += 1
+                        if count > MAX_ARCHIVE_MEMBERS:
+                            raise ValueError(f"archive exceeds member limit ({MAX_ARCHIVE_MEMBERS})")
+                        if m.offset_data + m.size > MAX_TAR_SCAN_BYTES:
+                            raise ValueError(f"archive exceeds uncompressed scan limit ({MAX_TAR_SCAN_BYTES} bytes)")
+                        if not m.isfile():
+                            continue
+                        norm = _norm_member_path(m.name)
+                        if norm not in by_norm:
+                            by_norm[norm] = m
+                            entries.append((norm, m.size))
 
-                def _read_tar(key, limit):
-                    stream = tf.extractfile(by_norm[key])
-                    if stream is None:
-                        raise ValueError(f"cannot read member {key}")
-                    with stream:
-                        return _read_bounded(stream, limit, key)
+                    def _read_tar(key, limit):
+                        stream = tf.extractfile(by_norm[key])
+                        if stream is None:
+                            raise ValueError(f"cannot read member {key}")
+                        with stream:
+                            return _read_bounded(stream, limit, key)
 
-                return _select_and_read(entries, _read_tar)
-    except (tarfile.TarError, zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, OSError) as exc:
+                    return _select_and_read(entries, _read_tar)
+            finally:
+                bounded.close()
+    except archive_errs as exc:
         raise ValueError(f"cannot open archive {path}: {exc}") from exc
 
 

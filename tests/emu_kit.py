@@ -343,26 +343,40 @@ def main():
     wr_u32(sym["preset_hold"], 1)
     cmd("dr_kit 0")
     call("prefs_apply")
+    counters["dsp_pause"] = 0
     cmd("dr_kit 1")
     call("prefs_apply")
+    dp_hold_sync = counters["dsp_pause"]
+    cur_hold_sync = rd_u32(sym["dr_kit_cur"])
     paused_after_sync = rd_u32(sym["paused"])
-    kitput(2, kit_bytes)
+    r_hold_put = kitput(2, kit_bytes)
+    dp_hold_put = counters["dsp_pause"]
+    cur_hold_put = rd_u32(sym["dr_kit_cur"])
     paused_after_put = rd_u32(sym["paused"])
     # Release preset_hold as main loop does, then verify normal switch & upload resume DSP cleanly
     wr_u32(sym["preset_hold"], 0)
     call("audio_dsp_pause", 0)
+    counters["dsp_pause"] = 0
     cmd("dr_kit 1")
     call("prefs_apply")
+    dp_norm_sync = counters["dsp_pause"]
+    cur_norm_sync = rd_u32(sym["dr_kit_cur"])
     paused_normal_sync = rd_u32(sym["paused"])
-    kitput(2, kit_bytes)
+    r_norm_put = kitput(2, kit_bytes)
+    dp_norm_put = counters["dsp_pause"]
+    cur_norm_put = rd_u32(sym["dr_kit_cur"])
     paused_normal_put = rd_u32(sym["paused"])
     cmd("kitdel 2")
     cmd("dr_kit 1")
     call("prefs_apply")
     check("preset_hold preserves DSP pause across kit sync/upload; normal switch/upload resumes DSP",
           paused_after_sync == 1 and paused_after_put == 1
-          and paused_normal_sync == 0 and paused_normal_put == 0,
-          f"hold=({paused_after_sync},{paused_after_put}) normal=({paused_normal_sync},{paused_normal_put})")
+          and paused_normal_sync == 0 and paused_normal_put == 0
+          and cur_hold_sync == 1 and cur_hold_put == 2 and r_hold_put == f"ok kitput 2 {pct_name}"
+          and cur_norm_sync == 1 and cur_norm_put == 2 and r_norm_put == f"ok kitput 2 {pct_name}"
+          and dp_hold_sync == 1 and dp_hold_put == 2 and dp_norm_sync == 1 and dp_norm_put == 2,
+          f"hold=({paused_after_sync},{paused_after_put},cur={cur_hold_sync}/{cur_hold_put},dp={dp_hold_sync}/{dp_hold_put}) "
+          f"normal=({paused_normal_sync},{paused_normal_put},cur={cur_norm_sync}/{cur_norm_put},dp={dp_norm_sync}/{dp_norm_put})")
 
     # 5. P1 Regression: strict numeric validation rejects malformed/overflow/trailing destructive kit commands
     flash_before = bytes(flash)
@@ -470,8 +484,15 @@ def main():
           f"cur={rd_u32(sym['dr_kit_cur'])} fr={fr_pcm}->{counters['flash_read']} dp={counters['dsp_pause']} "
           f"gens={pcm_gens} peaks={[round(x, 3) for x in pcm_peaks]}")
 
-    # 9. Structurally-corrupted metadata in flash also falls back once without repeated reads/pauses, recovers on kitput
+    # 9. Structurally-corrupted metadata with VALID pool record CRC exercises drums_kit_check() directly
+    flash[pfile + 145] ^= 0x80                             # restore clean PCM so only metadata is bad
     flash[pfile + 64 + 8:pfile + 64 + 12] = struct.pack("<f", -1.0)
+    rec_off = pfile - 64
+    meta_whole = zlib.crc32(bytes(flash[pfile:pfile + len(kit_bytes)])) & 0xFFFFFFFF
+    meta_whole = meta_whole if meta_whole else 1
+    flash[rec_off + 44:rec_off + 48] = struct.pack("<I", meta_whole)
+    meta_check = zlib.crc32(bytes(flash[rec_off:rec_off + 60])) & 0xFFFFFFFF
+    flash[rec_off + 60:rec_off + 64] = struct.pack("<I", meta_check)
     cmd("dr_kit 0")
     call("prefs_apply")
     counters["flash_read"] = 0
@@ -480,7 +501,7 @@ def main():
     call("prefs_apply")
     fr_meta = counters["flash_read"]
     call("prefs_apply")
-    check("metadata-corrupted flash kit falls back once without repeated reads or DSP pauses",
+    check("metadata-corrupted flash kit (with valid pool CRC) rejected by drums_kit_check() once without DSP pauses",
           rd_u32(sym["dr_kit_cur"]) == 0 and fr_meta > 0 and counters["flash_read"] == fr_meta
           and counters["dsp_pause"] == 0,
           f"cur={rd_u32(sym['dr_kit_cur'])} fr={fr_meta}->{counters['flash_read']} dp={counters['dsp_pause']}")

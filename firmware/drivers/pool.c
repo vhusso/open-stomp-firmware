@@ -155,8 +155,10 @@ int pool_verify(const struct pool_item *p, const uint8_t *buf, uint32_t len)
     struct rec r;
     if (!p || !buf || len != p->size) return 0;
     if (p->bare) return 1;
-    if (flash_read((uint32_t)p->s << 12, &r, sizeof r) || r.size != len) return 0;
-    if (!(r.magic == M_FX && !r.check) && ~more(~0u, (const uint8_t *)&r, 60u) != r.check) return 0;
+    uint32_t want_num = slot_kind(p->kind) ? ((uint32_t)p->kind << 8 | p->num) : p->num;
+    if (flash_read((uint32_t)p->s << 12, &r, sizeof r) || r.size != len ||
+        r.magic != (uint32_t)own_magic(p->kind) || r.num != want_num) return 0;
+    if (!(p->kind == POOL_FX && !r.check) && ~more(~0u, (const uint8_t *)&r, 60u) != r.check) return 0;
     if (!r.whole) return p->kind != POOL_KIT;
     uint32_t c = ~more(~0u, buf, len);
     return (c ? c : 1u) == r.whole;

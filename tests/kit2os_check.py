@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Deterministic unit tests for tools/kit2os.py (WAV/FLAC/folder/Hydrogen conversion & hardening)."""
+import gzip
 import io
+import lzma
 import math
 import os
 import struct
@@ -258,7 +260,67 @@ def main():
               and raises_val(lambda: kit2os.read_wav_bytes(bad_tag_wav))
               and raises_val(lambda: kit2os.read_wav_bytes(bad_sr_wav)))
 
-        # 10. Edge cases: UTF-8 multi-byte name truncation & CLI parameter bounds
+        # 10. Hardening: oversized PAX / GNU longname tar headers rejected with bounded RAM, corrupt LZMA/xz clean, case-insensitive Hydrogen, 64-bit float stereo overflow
+        def _mk_ext_tar_gz(out_path: Path, kind: bytes, payload_size: int):
+            ti = tarfile.TarInfo("ext")
+            ti.type = kind
+            ti.size = payload_size
+            hdr = ti.tobuf(tarfile.GNU_FORMAT)
+            pad = (-payload_size) & 511
+            with gzip.open(out_path, "wb", compresslevel=1) as gz:
+                gz.write(hdr)
+                chunk = b"a" * (1024 * 1024)
+                rem = payload_size
+                while rem > 0:
+                    n = min(rem, len(chunk))
+                    gz.write(chunk[:n])
+                    rem -= n
+                if pad:
+                    gz.write(b"\x00" * pad)
+                gz.write(b"\x00" * 1024)
+
+        gnu_bomb = td / "gnu_long_bomb.h2drumkit"
+        pax_bomb = td / "pax_bomb.h2drumkit"
+        _mk_ext_tar_gz(gnu_bomb, tarfile.GNUTYPE_LONGNAME, 20 * 1024 * 1024)
+        _mk_ext_tar_gz(pax_bomb, tarfile.XHDTYPE, 20 * 1024 * 1024)
+        tracemalloc.start()
+        gnu_rej = raises_val(lambda: kit2os.load_from_h2drumkit(gnu_bomb))
+        pax_rej = raises_val(lambda: kit2os.load_from_h2drumkit(pax_bomb))
+        _, ext_peak = tracemalloc.get_traced_memory()
+        tracemalloc.stop()
+        check("oversized GNU longname / PAX tar headers rejected with bounded memory (< 4 MiB)",
+              gnu_rej and pax_rej and ext_peak < 4 * 1024 * 1024,
+              f"gnu={gnu_rej} pax={pax_rej} peak={ext_peak / (1024 * 1024):.2f} MiB")
+
+        bad_xz = td / "corrupt.tar.xz"
+        xz_data = lzma.compress(b"x" * 4096)
+        bad_xz.write_bytes(xz_data[:-6] + b"\xff\xff\xff\xff\xff\xff")
+        bad_zip_lzma = td / "corrupt_lzma.h2drumkit"
+        with zipfile.ZipFile(bad_zip_lzma, "w", compression=zipfile.ZIP_LZMA) as zf:
+            zf.writestr("kick.wav", mk_wav(80.0))
+        zraw = bytearray(bad_zip_lzma.read_bytes())
+        zraw[40] ^= 0xFF
+        bad_zip_lzma.write_bytes(bytes(zraw))
+        check("corrupt .tar.xz and ZIP_LZMA raise ValueError cleanly (no uncaught LZMAError)",
+              raises_val(lambda: kit2os.load_from_h2drumkit(bad_xz))
+              and raises_val(lambda: kit2os.load_from_h2drumkit(bad_zip_lzma)))
+
+        ci_zip = td / "case_insens.h2drumkit"
+        with zipfile.ZipFile(ci_zip, "w") as zf:
+            zf.writestr("kit/drumkit.xml",
+                        "<drumkit_info><name>CaseTest</name><instrumentList>"
+                        "<instrument><name>Kick</name><filename>Kick.WAV</filename></instrument>"
+                        "</instrumentList></drumkit_info>")
+            zf.writestr("kit/kick.wav", mk_wav(65.0))
+        _, ci_found = kit2os.load_from_h2drumkit(ci_zip)
+        f64_ovf = struct.pack(
+            "<4sI4s4sIHHIIHH4sIdd",
+            b"RIFF", 52, b"WAVE", b"fmt ", 16, 3, 2, 48000, 768000, 16, 64, b"data", 16, 1e308, 1e308,
+        )
+        check("case-insensitive Hydrogen lookup works and 64-bit float stereo overflow is rejected",
+              0 in ci_found and ci_found[0][0] == "kick.wav" and raises_val(lambda: kit2os.read_wav_bytes(f64_ovf)))
+
+        # 11. Edge cases: UTF-8 multi-byte name truncation & CLI parameter bounds
         utf_blob, _ = kit2os.build_oskit({0: ("kick.wav", mk_wav(70.0))}, "Ä" * 20)
         nm_field = utf_blob[24:56]
         decoded_nm = nm_field.split(b"\x00", 1)[0].decode("utf-8")
