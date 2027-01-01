@@ -4108,7 +4108,7 @@ if "command" in sym and "accept_upload" in sym:
     # drops the entry; both Amps playing the model follow; a double press resets it to 0; a model change or 30 s
     # without playing stops learning
     LVL = 0x00F5C000
-    LRN = sym["_ZN12_GLOBAL__N_1L5learnE"]                # (struct AmpLearn: on, two filters, e_in 36, e_out 40, n 44)
+    LRN = sym["_ZN12_GLOBAL__N_1L5learnE"] if "_ZN12_GLOBAL__N_1L5learnE" in sym else sym["_ZN12_GLOBAL__N_15learnE"]   # (struct AmpLearn: on, two filters, e_in 36, e_out 40, n 44)
     NZ = sym["amp_nz"]
     nd_ = lambda: fl(sym["amp_norm_db"])
     eng_ = lambda: bytes(mu.mem_read(sym["lv_eng"], 1))[0]
