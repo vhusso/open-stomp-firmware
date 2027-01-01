@@ -36,12 +36,6 @@ class Machine:
                 for (pc,) in struct.iter_unpack("<I", init.data()):
                     self._invoke(pc, ".init_array")
 
-    def stub(self, name, return_value):
-        """Replace one function with Thumb MOVS r0, #imm8 and BX lr."""
-        address = self.symbols[name] & ~1
-        self.mu.mem_write(address, bytes((return_value, 0x20, 0x70, 0x47)))
-        self.mu.ctl_remove_cache(address, address + 4)
-
     def _instruction(self, mu, address, size, data):
         self.ticks += 1
 
