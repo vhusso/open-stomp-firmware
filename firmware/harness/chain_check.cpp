@@ -677,9 +677,12 @@ int main()
 #if defined(__clang__)
                 /* Clang defaults to -ffp-contract=on; GCC -std=c++17 is bit-exact. */
                 for (size_t i = 0; i < a.size(); i++)
-                    if (std::fabs((double)a[i] - b[i]) > 1e-6) return false;
+                    if (!std::isfinite(a[i]) || !std::isfinite(b[i]) || std::fabs((double)a[i] - b[i]) > 1e-6)
+                        return false;
                 return true;
 #else
+                for (size_t i = 0; i < a.size(); i++)
+                    if (!std::isfinite(a[i]) || !std::isfinite(b[i])) return false;
                 return memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0;
 #endif
             };
