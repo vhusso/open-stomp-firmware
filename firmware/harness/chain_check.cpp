@@ -700,6 +700,70 @@ int main()
             }
             check("#114: batched C=2/4/8 matches scalar reference (both engines, wrap, in-place, irregular)", ok, cw);
         }
+        /* #125: direct C=3 silent reset matches explicit silent prewarm bit for bit across both engines,
+         * head taps, slopes (including 0, -0, <0, 1, >1), k=1/d=4096, signed zeros, NaN purge and irregular chunks. */
+        {
+            unsigned rr = 7331;
+            struct RCase { int L, K, HK; uint32_t d[3]; float slope; bool zero_cb; };
+            const RCase cases[] = {
+                {3, 3,  1, {1, 8, 64},    0.1f, false},
+                {3, 3, 16, {1, 8, 64},    0.0f, true},
+                {3, 3, 32, {1, 8, 64},    1.0f, false},
+                {3, 3,  7, {1, 5, 16},   -0.1f, false},
+                {3, 3,  5, {1, 3, 17},    1.1f, false},
+                {3, 3,  3, {1, 4, 12},   -0.0f, false},
+                {1, 1,  1, {4096, 1, 1},  0.1f, false},
+            };
+            const int chunks[] = {1, 2, 3, 5, 7, 8, 9, 13, 31, 32};
+            bool ok = true;
+            for (const auto &c : cases) {
+                std::vector<uint8_t> b = {'O', 'S', 'N', 'M'};
+                put32(b, 1); put32(b, 3); put32(b, (uint32_t)c.L); put32(b, (uint32_t)c.HK);
+                putf(b, 0.9f); putf(b, 48000.0f);
+                b.resize(60);
+                for (int l = 0; l < c.L; l++) { put32(b, (uint32_t)c.K); put32(b, c.d[l]); putf(b, c.slope); }
+                int nw = 3 + c.L * (c.K * 9 + 18) + c.HK * 3 + 1;
+                for (int j = 0; j < nw; j++) {
+                    rr = rr * 1664525u + 1013904223u;
+                    float w = ((float)(rr >> 9) / 4194304.0f - 1.0f) * 0.25f;
+                    if (j == 0) w = -0.2f; /* ensure negative rech_w -> -0.0f signed-zero path */
+                    if (c.zero_cb && j >= 3 && j < 3 + c.L * (c.K * 9 + 18)) {
+                        int off = (j - 3) % (c.K * 9 + 18);
+                        if (off >= c.K * 9 && off < c.K * 9 + 3) w = 0.0f; /* zero conv_b */
+                    }
+                    putf(b, w);
+                }
+                const int N = 513;
+                for (int e = 0; e < 2; e++) {
+                    if (nam_load_at(e, b.data(), b.size())) { ok = false; continue; }
+                    /* Output right after nam_load_at (which calls nam_reset_at) */
+                    std::vector<float> loaded(in.begin(), in.begin() + N);
+                    nam_process_at(e, loaded.data(), loaded.data(), N);
+                    /* Explicit clear + silent prewarm reference */
+                    nam_clear_at(e);
+                    std::vector<float> silence(nam_rf_at(e), 0.0f);
+                    nam_process_at(e, silence.data(), silence.data(), (int)silence.size());
+                    std::vector<float> ref(in.begin(), in.begin() + N);
+                    nam_process_at(e, ref.data(), ref.data(), N);
+                    float pk = 0.0f;
+                    for (float v : ref) { if (!std::isfinite(v)) ok = false; pk = std::fmax(pk, std::fabs(v)); }
+                    if (pk <= 1e-4f) ok = false;
+                    if (memcmp(loaded.data(), ref.data(), (size_t)N * sizeof(float))) ok = false;
+                    /* Dirty state including NaN before nam_reset_at, then irregular post-reset chunks */
+                    float dirty[8] = {NAN, -1e6f, 1e6f, 0.5f, -0.5f, 1.0f, -1.0f, 0.25f};
+                    nam_process_at(e, dirty, dirty, 8);
+                    nam_reset_at(e);
+                    std::vector<float> got(in.begin(), in.begin() + N);
+                    for (int i = 0, k = 0; i < N; k++) {
+                        int n = std::min(chunks[k % 10], N - i);
+                        nam_process_at(e, &got[i], &got[i], n);
+                        i += n;
+                    }
+                    if (memcmp(got.data(), ref.data(), (size_t)N * sizeof(float))) ok = false;
+                }
+            }
+            check("#125: direct C=3 reset matches silent prewarm bit for bit (both engines, slopes, k=1, NaN, chunks)", ok, 7);
+        }
         std::vector<uint8_t> nm = {'O', 'S', 'N', 'M'};
         const int C = 2, L = 2, K = 3, HK = 1;
         put32(nm, 1); put32(nm, C); put32(nm, L); put32(nm, HK); putf(nm, 1.0f); putf(nm, 48000.0f);

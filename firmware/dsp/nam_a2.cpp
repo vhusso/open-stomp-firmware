@@ -659,12 +659,42 @@ extern "C" float *nam_spare_at(int en, uint32_t *n)
     return g.arena + used;
 }
 
-extern "C" void nam_reset_at(int en)
+extern "C" [[gnu::cold]] void nam_reset_at(int en)
 {
-    if (!E(en).M.loaded) return;
+    Model &m = E(en).M;
+    if (!m.loaded) return;
+    const uint32_t t = nam_rf_at(en);
+    /* #125: for the feed-forward C=3 stack, a constant 0.0f input yields constant
+     * layer history once each layer's lookback has elapsed. Fill it directly while
+     * preserving the exact ring write cursors and sample counter of silent prewarm. */
+    if (m.C == 3) {
+        float a[3], hs[3] = {};
+        for (int c = 0; c < 3; c++) a[c] = m.rech_w[c] * 0.0f;
+        for (int l = 0; l < m.L; l++) {
+            Layer &ly = m.layers[l];
+            for (uint32_t j = 0; j < ly.size_c; j += 3)
+                for (int c = 0; c < 3; c++) ly.ring[j + c] = a[c];
+            ly.wp_c = (t * 3u) % ly.size_c;
+            float z[3];
+            taps1(ly, 3, 0, 0.0f, z);
+            for (int c = 0; c < 3; c++) {
+                z[c] = z[c] > 0.0f ? z[c] : ly.slope * z[c];
+                hs[c] += z[c];
+            }
+            for (int o = 0; o < 3; o++) {
+                float v = a[o] + ly.l1_b[o];
+                for (int c = 0; c < 3; c++) v += ly.l1_w[3 * o + c] * z[c];
+                a[o] = v;
+            }
+        }
+        for (int j = 0; j < m.head_k - 1; j++)
+            for (int c = 0; c < 3; c++) m.hring[3 * j + c] = hs[c];
+        m.t = t;
+        return;
+    }
     nam_clear_at(en);
     /* prewarm: 1 + receptive field samples of silence, as NeuralAmpModelerCore does */
-    uint32_t left = nam_rf_at(en);
+    uint32_t left = t;
     float zeros[64] = {}, sink[64];                              /* (build 139: on the stack: two engines) */
     while (left) {
         int n = left > 64 ? 64 : (int)left;
