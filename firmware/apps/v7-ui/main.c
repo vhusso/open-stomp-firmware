@@ -715,7 +715,7 @@ static char dr_kit_names[DR_KIT_SLOTS][DRUMS_KIT_NAME_MAX] OCRAM_BUF;
 static uint8_t dr_kit_used[DR_KIT_SLOTS];
 static int dr_kit_cur, dr_kit_seen = -1, dr_ready;         /* 0: Synth, 1..DR_KIT_SLOTS: loaded / last requested slot */
 static void dr_kit_sync(void);
-UI_COLD static int parse_u3(const char *r, uint32_t v[3]);
+UI_COLD static int parse_un(const char *r, uint32_t *v, int n);
 UI_COLD static char *up_begin(char *o, int fx, uint32_t len, uint32_t crc, int keep);
 UI_COLD static char *kit_cmds(char *buf, const char *c);
 static volatile float dr_gain = 0.5f;
@@ -3626,14 +3626,23 @@ __attribute__((noinline)) static char *accept_fxput(char *b)
     o = put(o, " id="); return put_pct(o, g->id);
 }
 
-UI_COLD static int parse_u3(const char *r, uint32_t v[3])
+/* Strict unsigned decimal parser: requires n complete uint32 tokens with overflow check and no trailing junk. */
+UI_COLD static int parse_un(const char *r, uint32_t *v, int n)
 {
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < n; i++) {
         while (*r == ' ') r++;
-        if (!(*r >= '0' && *r <= '9')) return 0;
-        r = parse_u(r, &v[i]);
+        if (*r < '0' || *r > '9') return 0;
+        uint32_t x = 0;
+        for (; *r >= '0' && *r <= '9'; r++) {
+            uint32_t d = (uint32_t)(*r - '0');
+            if (x > 429496729u || (x == 429496729u && d > 5u)) return 0;
+            x = x * 10u + d;
+        }
+        if (*r && *r != ' ') return 0;
+        v[i] = x;
     }
-    return 1;
+    while (*r == ' ') r++;
+    return !*r;
 }
 
 UI_COLD static char *up_begin(char *o, int fx, uint32_t len, uint32_t crc, int keep)
@@ -3667,7 +3676,7 @@ static int dr_kit_apply(uint32_t len, int slot)
     audio_dsp_pause(1);
     int ok = drums_kit_load(&dr_kit, rx_buf, len);
     drums_set_kit(&DR, ok ? &dr_kit : 0);
-    audio_dsp_pause(0);
+    if (!preset_hold) audio_dsp_pause(0);                   /* preserve pending preset init pause (as pk_update) */
     dr_kit_cur = ok ? slot : 0;
     return ok;
 }
@@ -3685,7 +3694,7 @@ static void dr_kit_sync(void)
     }
     const struct pool_item *p = pool_get(POOL_KIT, (uint32_t)(want - 1));
     if (!p || p->size > DRUMS_KIT_FILE_MAX || flash_read(pool_file(p), rx_buf, p->size) ||
-        !drums_kit_check(rx_buf, p->size)) {
+        !pool_verify(p, rx_buf, p->size) || !drums_kit_check(rx_buf, p->size)) {
         if (dr_kit_cur) { drums_set_kit(&DR, 0); dr_kit_cur = 0; }
         return;
     }
@@ -3725,7 +3734,7 @@ UI_COLD static char *kit_cmds(char *buf, const char *c)
                               ITCM_RO s_uput[] = "<slot> <len> <crc32>", ITCM_RO s_udel[] = "<slot>",
                               ITCM_RO s_sz[] = "size", ITCM_RO s_sl[] = "slot", ITCM_RO s_fl[] = "flash";
     char *o = buf;
-    const char *r;
+    const char *r, *cmd = 0, *msg = 0;
     if (word(c, w_list)) {
         dr_kits_scan();
         o = put(o, s_cur); o = fmt_u(o, (uint32_t)dr_kit_cur);
@@ -3739,24 +3748,24 @@ UI_COLD static char *kit_cmds(char *buf, const char *c)
     }
     if ((r = word(c, w_put))) {
         uint32_t v[3] = {0, 0, 0};
-        if (!parse_u3(r, v)) return put(put(put(o, s_err), s_put), s_uput);
-        if (!flash_ok || !v[0] || v[0] > DR_KIT_SLOTS || v[1] < DRUMS_KIT_HDR_SIZE + DR_VOICES * 16u || v[1] > DRUMS_KIT_FILE_MAX)
-            return put(put(put(o, s_err), s_put), s_sz);
-        return up_begin(o, 4, v[1], v[2], (int)v[0] - 1);
-    }
-    if ((r = word(c, w_del))) {
+        cmd = s_put;
+        if (!parse_un(r, v, 3)) msg = s_uput;
+        else if (!flash_ok || !v[0] || v[0] > DR_KIT_SLOTS || v[1] < DRUMS_KIT_HDR_SIZE + DR_VOICES * 16u || v[1] > DRUMS_KIT_FILE_MAX) msg = s_sz;
+        else return up_begin(o, 4, v[1], v[2], (int)v[0] - 1);
+    } else if ((r = word(c, w_del))) {
         uint32_t slot = 0;
-        while (*r == ' ') r++;
-        if (!(*r >= '0' && *r <= '9')) return put(put(put(o, s_err), s_del), s_udel);
-        parse_u(r, &slot);
-        if (!flash_ok || !slot || slot > DR_KIT_SLOTS) return put(put(put(o, s_err), s_del), s_sl);
-        if (pool_del(POOL_KIT, slot - 1u)) return put(put(put(o, s_err), s_del), s_fl);
-        dr_kits_scan();
-        if (dr_kit_cur == (int)slot) { drums_set_kit(&DR, 0); dr_kit_cur = 0; }
-        if (dr_kit_seen == (int)slot || sidx(&s_dr_kit) == (int)slot) { dr_kit_seen = 0; s_dr_kit = 0; }
-        return fmt_u(put(put(o, s_ok), s_del), slot);
+        cmd = s_del;
+        if (!parse_un(r, &slot, 1)) msg = s_udel;
+        else if (!flash_ok || !slot || slot > DR_KIT_SLOTS) msg = s_sl;
+        else if (pool_del(POOL_KIT, slot - 1u)) msg = s_fl;
+        else {
+            dr_kits_scan();
+            if (dr_kit_cur == (int)slot) { drums_set_kit(&DR, 0); dr_kit_cur = 0; }
+            if (dr_kit_seen == (int)slot || sidx(&s_dr_kit) == (int)slot) { dr_kit_seen = dr_kit_cur; s_dr_kit = (float)dr_kit_cur; }
+            return fmt_u(put(put(o, s_ok), s_del), slot);
+        }
     }
-    return 0;
+    return msg ? put(put(put(o, s_err), cmd), msg) : 0;
 }
 
 UI_COLD static char *accept_light(char *b)                 /* build 195: a fitted filter for slot up.keep; as above */
