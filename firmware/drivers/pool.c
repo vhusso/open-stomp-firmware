@@ -307,7 +307,11 @@ COLD int pool_del(int kind, uint32_t num)
 COLD int pool_del_slots(void)
 {
     int e = tidy();
-    for (int i = 0; i < n_it && !e; i++) if (slot_kind(it[i].kind) && !it[i].bare) e = drop(&it[i]);
+    /* Manager backup/restore enumerates only NAM/IR/filter slots (slotat nam|ir): preserve uploaded POOL_KIT kits */
+    for (int i = 0; i < n_it && !e; i++) {
+        uint8_t k = it[i].kind;
+        if ((k == POOL_NAM || k == POOL_IR || k == POOL_LIGHT) && !it[i].bare) e = drop(&it[i]);
+    }
     pool_scan();
     return e;
 }

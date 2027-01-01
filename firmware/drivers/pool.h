@@ -38,7 +38,7 @@ uint32_t pool_file(const struct pool_item *p);             /* where its file is 
 /* Store it (id: at most 24 characters, or 0): written whole, then the version before it goes. POOL_* */
 int pool_put(int kind, uint32_t num, const char *id, const uint8_t *file, uint32_t len, uint32_t crc);
 int pool_del(int kind, uint32_t num);                      /* POOL_OK also when it isn't there */
-int pool_del_slots(void);                                  /* every NAM, IR and filter that isn't at older firmware's place */
+int pool_del_slots(void);                                  /* every NAM, IR and filter that isn't at older firmware's place (keeps drum kits) */
 const uint8_t *pool_map(void);                             /* POOL_* of sector POOL_LO + i */
 uint32_t pool_room(int kind);                              /* the largest file that fits now (items moved, if that helps) */
 uint32_t pool_free(void);                                  /* bytes */

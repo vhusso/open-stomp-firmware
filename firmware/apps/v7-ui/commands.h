@@ -103,10 +103,9 @@ UI_COLD static char *pool_cmds(char *buf, const char *c)
     if ((r = word(c, "pooldrop"))) return put(o, !flash_ok || pool_del_slots() ? "err pooldrop flash" : "ok pooldrop");
     if ((r = word(c, "lightput"))) {
         uint32_t v[3] = {0, 0, 0};
-        for (int i = 0; i < 3; i++) { while (*r == ' ') r++; if (!(*r >= '0' && *r <= '9')) return put(o, "err lightput <slot> <len> <crc32>"); r = parse_u(r, &v[i]); }
+        if (!parse_u3(r, v)) return put(o, "err lightput <slot> <len> <crc32>");
         if (!flash_ok || !v[0] || v[0] > SLOT_COUNT || v[1] < 32u || v[1] > LIGHT_MAX) return put(o, "err lightput size");
-        up.active = 1; up.ble = out_ble; up.len = v[1]; up.got = 0; up.crc = v[2]; up.last_ms = 0; up.dw = 0; up.fx = 3; up.lw = 0; up.keep = (int)v[0] - 1;
-        return put(o, "ready");
+        return up_begin(o, 3, v[1], v[2], (int)v[0] - 1);
     }
     return 0;
 }
