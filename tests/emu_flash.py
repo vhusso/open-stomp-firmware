@@ -608,7 +608,46 @@ if "command" in sym and "accept_upload" in sym:
     m1 = turn(var=1); m2 = turn(grp=2); m3 = turn(grp=1); m4 = turn(grp=0); g5 = rows(4)
     check("app: Variant picks the slot; a new Model keeps the variant's name (md421 -> Ampeg's md421), else its place",
           (m1, m2, m3, m4, g5) == (2, 3, 1, 0, (2, 1)), f"{(m1, m2, m3, m4, g5)}")
-    mu.mem_write(tbl, saved_tbl); wr(pk_nam + PK_USB_LEN, usb_len0); rows(0)
+    # Exercise all four independent pickers (pk_nam, pk_ir, pk_nam2, pk_ir2) with distinct grouped slot tables.
+    # Run pk_groups() for all four first so aliased gof/ghead scratch buffers would clobber earlier pickers.
+    ir_tbl = rd(pk_ir + PK_SLOT)
+    saved_ir_tbl = bytes(mu.mem_read(ir_tbl, SI * 100)); ir_usb_len0 = rd(pk_ir + PK_USB_LEN)
+    for i in range(100):
+        mu.mem_write(ir_tbl + SI * i, struct.pack("<I", 0))
+        mu.mem_write(ir_tbl + SI * i + 16, b"\0" * 48)
+    for i, n in enumerate(["4x12 | sm57", "2x12", "4x12 | r121", "1x12 | r121"]):
+        mu.mem_write(ir_tbl + SI * i, struct.pack("<I", 1))
+        mu.mem_write(ir_tbl + SI * i + 16, n.encode().ljust(48, b"\0"))
+    wr(pk_ir + PK_USB_LEN, 0)
+    pk_nam2, pk_ir2 = sym["pk_nam2"], sym["pk_ir2"]
+    xt11, xt12 = sym["x_type"] + 4 * 11, sym["x_type"] + 4 * 12
+    saved_sel3 = (fl(sym["cab_ir"]), fl(xt11), fl(xt12))
+    fput(sym["amp_model"], 0.0); fput(sym["cab_ir"], 2.0); fput(xt11, 3.0); fput(xt12, 1.0)
+    for pk_ in (pk_nam, pk_ir, pk_nam2, pk_ir2):
+        call("pk_groups", pk_)
+    for pk_ in (pk_nam, pk_ir, pk_nam2, pk_ir2):
+        call("pk_rows_out", pk_)
+    r4a = ((fl(sym["amp_grp"]), fl(sym["amp_var"])), (fl(sym["cab_grp"]), fl(sym["cab_var"])),
+           (fl(sym["amp2_grp"]), fl(sym["amp2_var"])), (fl(sym["cab2_grp"]), fl(sym["cab2_var"])))
+    fput(sym["amp2_grp"], 0.0); call("pk_rows_in", pk_nam2); call("pk_rows_out", pk_nam2)
+    fput(sym["cab2_grp"], 0.0); call("pk_rows_in", pk_ir2); call("pk_rows_out", pk_ir2)
+    fput(sym["cab2_var"], 1.0); call("pk_rows_in", pk_ir2); call("pk_rows_out", pk_ir2)
+    fput(sym["amp_grp"], 2.0); call("pk_rows_in", pk_nam); call("pk_rows_out", pk_nam)
+    fput(sym["cab_var"], 0.0); call("pk_rows_in", pk_ir); call("pk_rows_out", pk_ir)
+    s4b = (fl(sym["amp_model"]), fl(sym["cab_ir"]), fl(xt11), fl(xt12))
+    r4b = ((fl(sym["amp_grp"]), fl(sym["amp_var"])), (fl(sym["cab_grp"]), fl(sym["cab_var"])),
+           (fl(sym["amp2_grp"]), fl(sym["amp2_var"])), (fl(sym["cab2_grp"]), fl(sym["cab2_var"])))
+    check("app: all four amp/cab pickers keep independent model/variant group tables across selection switches",
+          r4a == ((0.0, 0.0), (0.0, 1.0), (2.0, 0.0), (1.0, 0.0))
+          and s4b == (4.0, 0.0, 2.0, 2.0)
+          and r4b == ((2.0, 1.0), (0.0, 0.0), (0.0, 1.0), (0.0, 1.0)),
+          f"{r4a} {s4b} {r4b}")
+    fput(sym["amp_model"], 0.0); fput(sym["cab_ir"], saved_sel3[0])
+    fput(xt11, saved_sel3[1]); fput(xt12, saved_sel3[2])
+    mu.mem_write(ir_tbl, saved_ir_tbl); wr(pk_ir + PK_USB_LEN, ir_usb_len0)
+    mu.mem_write(tbl, saved_tbl); wr(pk_nam + PK_USB_LEN, usb_len0)
+    for pk_ in (pk_nam, pk_ir, pk_nam2, pk_ir2):
+        call("pk_groups", pk_); call("pk_rows_out", pk_)
 
     # 7. presets: save by USB, list, edit + load restores, last-used log, rename, delete, guards
     PBASE, PLOG = 0x00F60000, 0x00F58000
