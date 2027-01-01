@@ -353,7 +353,28 @@ def check(name, cond, detail=""):
     print(f"{'PASS' if cond else 'FAIL'}  {name} {detail}")
 
 
-BUF, BUF2 = 0x20230000, 0x20238000
+BUF, BUF2 = 0x20240000, 0x20248000  # emulator-only scratch, above the 256 KiB OCRAM used by the app
+# Verify all emulator scratch ranges sit in 0x20240000..0x20280000, disjoint from every ELF section and each other.
+_SCRATCH_RANGES = (
+    ("BUF", BUF, 0x8000),
+    ("BUF2", BUF2, 0x6000),
+    ("IN/OL/OR", 0x20250000, 0x400),
+    ("SB", 0x20250400, 0x400),
+    ("DB", 0x20250800, 0x400),
+    ("FR", 0x20250C00, 0x400),
+    ("IOB", 0x20251000, 0x3000),
+)
+_elf_alloc = [(s.name, s["sh_addr"], s["sh_addr"] + s["sh_size"])
+              for s in elf.iter_sections() if (s["sh_flags"] & 0x2) and s["sh_size"]]
+assert sym["__ocram_end"] <= 0x20240000, f"OCRAM grew past 256 KiB: {sym['__ocram_end']:#x}"
+for _nm, _a, _sz in _SCRATCH_RANGES:
+    _b = _a + _sz
+    assert 0x20240000 <= _a < _b <= 0x20280000, f"scratch {_nm} outside emulator-only OCRAM: {_a:#x}..{_b:#x}"
+    for _sn, _sa, _sb in _elf_alloc:
+        assert _b <= _sa or _a >= _sb, f"scratch {_nm} ({_a:#x}..{_b:#x}) overlaps {_sn} ({_sa:#x}..{_sb:#x})"
+for (_n1, _a1, _s1), (_n2, _a2, _s2) in zip(sorted(_SCRATCH_RANGES, key=lambda x: x[1]),
+                                            sorted(_SCRATCH_RANGES, key=lambda x: x[1])[1:]):
+    assert _a1 + _s1 <= _a2, f"scratch ranges overlap: {_n1} and {_n2}"
 LO, HI = 0x00EE0000, 0x01000000
 LO2, HI2 = 0x00200000, 0x00690000                       # v33: slots 11-50, presets 21-100; v38: slots 51-100 (flash.h)
 LO3, HI3 = 0x00700000, 0x00900000                       # v77: installed effect modules (flash.h, fxstore.h)
@@ -1156,7 +1177,7 @@ if "command" in sym and "accept_upload" in sym:
     # 8a. crash record: the code in ITCM is compared with the app's copy in flash (0x40000: custom only, v32)
     app = Path(elf_path).with_suffix(".bin").read_bytes()
     flash[0x40000:0x40000 + len(app)] = app
-    FR = 0x2003E000
+    FR = 0x20250C00
     for i, v in enumerate([1, 2, 3, 4, 5, 0x10175, 0xFE72, 0x21000048]):
         wr(FR + 4 * i, v)
     CR = 0x00F5A000
@@ -1228,7 +1249,7 @@ if "command" in sym and "accept_upload" in sym:
         seen["params"] = bytes(uc.mem_read(uc.reg_read(UC_ARM_REG_R3), 1508))   # (sizeof (struct dsp_params), build 139)
         return rf(uc.reg_read(UC_ARM_REG_R0))
     hk = [stub("dsp_process", grab_dsp), stub("usb_audio_record"), stub("usb_audio_play")]
-    IN, OL, OR = 0x2023C000, 0x2023C100, 0x2023C200
+    IN, OL, OR = 0x20250000, 0x20250100, 0x20250200
     sym["proc_fn"] = next(x["st_value"] for x in elf.get_section_by_name(".symtab").iter_symbols()
                           if x.name == "proc" and x["st_info"]["type"] == "STT_FUNC")   # (audio.c has a variable "proc")
     fill = lambda a, v: mu.mem_write(a, struct.pack("<32f", *([v] * 32)))
@@ -1313,7 +1334,7 @@ if "command" in sym and "accept_upload" in sym:
           "after its trim)",
           pv_off == struct.pack("<fI", -4.5, 0) and pv_on == struct.pack("<fI", -4.5, sym["mtr_pk"]) and pk_off == 0.0
           and abs(pk_on - 0.5) < 1e-6, f"{pv_off.hex()} {pv_on.hex()} {pk_off} {pk_on}")
-    SB = 0x2023C400
+    SB = 0x20250400
     sstr = lambda: (call("meters_status", SB), bytes(mu.mem_read(SB, 600)).split(b"\0")[0].decode())[1]
     call("meters_poll", 1000); so0 = sstr()
     wf(sym["s_meters"], 1.0); call("meters_poll", 2000); run(0, 1.0, 1.0, 1.0); call("meters_poll", 2100); so1 = sstr()
@@ -2408,7 +2429,7 @@ if "command" in sym and "accept_upload" in sym:
           b120 == 120.0 and abs(d120 - 120.0) < 1e-3 and tb90 == 667 and abs(own - 100.0) < 1e-3 and tb_own == 667,
           f"{b120} {d120} {tb90} {own} {tb_own}")
     wf_("s_dr_tap", 1.0); call("prefs_apply")
-    DB = 0x2023C400
+    DB = 0x20250800
     call("drums_init", DR); wf(DR + 8, 1.0); call("drums_cmd", DR, 1)
     call("drums_process", DR, DB, 32); call("drums_process", DR, DB, 32)
     pk = max(abs(x) for x in struct.unpack("<32f", bytes(mu.mem_read(DB, 128))))
@@ -4612,7 +4633,7 @@ if "command" in sym and "accept_upload" in sym:
                        begin=0x600C0000, end=0x600FFFFF)
     sym["app_proc"] = next(x["st_value"] & ~1 for x in elf.get_section_by_name(".symtab").iter_symbols()
                            if x.name == "proc" and x["st_info"]["type"] == "STT_FUNC")   # (main.c's; audio.c has a proc too)
-    IOB = 0x81F00000
+    IOB = 0x20251000
     mu.mem_write(IOB, struct.pack("<32f", *[0.3 * math.sin(0.2 * i) for i in range(32)]))
     ons = ("gate_on", "drive_on", "amp_on", "cab_on", "eq_on", "mod_on", "delay_on", "rev_on")
     was_on = [fl(sym[k]) for k in ons]

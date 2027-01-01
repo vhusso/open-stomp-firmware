@@ -34,10 +34,15 @@ R = {"USBCMD": 0x140, "USBSTS": 0x144, "USBINTR": 0x148, "DEVICEADDR": 0x154, "E
      "COMPLETE": 0x1BC}
 CAPS = {0x000: 0xE4A1FA05, 0x004: 0x35, 0x008: 0x10020001, 0x00C: 0x11, 0x100: 0x01000040,
         0x104: 0x00010011, 0x120: 0x1, 0x124: 0x188}       # read-only values from the stock snapshot
-SCRATCH = 0x20230000                                       # OCRAM, past the app's: float buffers for the DSP calls
+SCRATCH = 0x20240000  # emulator-only scratch, beyond the app's 256 KiB of OCRAM (0x20200000..0x20240000)
 
 elf = ELFFile(open(sys.argv[1], "rb"))
 sym = {s.name: s["st_value"] for s in elf.get_section_by_name(".symtab").iter_symbols()}
+assert sym["__ocram_end"] <= SCRATCH, f"OCRAM overlaps SCRATCH: {sym['__ocram_end']:#x}"
+for _s in elf.iter_sections():
+    if (_s["sh_flags"] & 0x2) and _s["sh_size"]:
+        _sa, _sb = _s["sh_addr"], _s["sh_addr"] + _s["sh_size"]
+        assert SCRATCH + 0x2000 <= _sa or SCRATCH >= _sb, f"SCRATCH overlaps {_s.name} ({_sa:#x}..{_sb:#x})"
 mu = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
 mu.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_M7)
 for base, size in ((0, 0x40000), (0x20000000, 0x40000), (0x20200000, 0x80000), (0x40000000, 0x10000000),
@@ -340,7 +345,7 @@ check("feedback follows the pedal: ~6.006 per microframe", tail and abs(sum(tail
 
 # ---- 4. MIDI (v41) ---------------------------------------------------------------------------------------------
 # the host sends two USB-MIDI packets on 0x05; the app reads them one at a time; what it writes goes out on 0x85
-MB = 0x2003D000
+MB = SCRATCH + 0x1400
 sent = bytes([0x0B, 0xB0, 80, 0, 0x0C, 0xC0, 3, 0])
 complete(5, 0, sent)
 got = []
