@@ -1,17 +1,31 @@
 #!/usr/bin/env python3
-"""Deterministic unit tests for tools/kit2os.py (WAV/folder/Hydrogen conversion & archive hardening)."""
+"""Deterministic unit tests for tools/kit2os.py (WAV/FLAC/folder/Hydrogen conversion & hardening)."""
 import io
 import math
+import os
 import struct
+import subprocess
 import sys
 import tarfile
 import tempfile
+import tracemalloc
 import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "tools"))
-import kit2os  # noqa: E402
+KIT2OS_PATH = Path(os.environ.get("KIT2OS_PATH", str(ROOT / "tools" / "kit2os.py")))
+sys.path.insert(0, str(KIT2OS_PATH.parent))
+import importlib.util  # noqa: E402
+
+_spec = importlib.util.spec_from_file_location("kit2os", KIT2OS_PATH)
+kit2os = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(kit2os)
+
+try:
+    import numpy as _np
+    import soundfile as _sf
+except ImportError:
+    _np = _sf = None
 
 
 def mk_wav(freq=120.0, sr=48000, n=2400, ch=1, bits=16, tag=1):
@@ -36,6 +50,20 @@ def mk_wav(freq=120.0, sr=48000, n=2400, ch=1, bits=16, tag=1):
     return hdr + bytes(frames)
 
 
+def mk_fast_pcm8_wav(sr, n, ch=1):
+    """Build a valid 8-bit PCM WAV of n frames quickly (for multi-second duration tests)."""
+    data = bytes([128] * (n * ch))
+    if n > 0:
+        data = bytes([200] * ch) + data[ch:]
+    align = ch
+    hdr = struct.pack(
+        "<4sI4s4sIHHIIHH4sI",
+        b"RIFF", 36 + len(data), b"WAVE", b"fmt ", 16,
+        1, ch, sr, sr * align, align, 8, b"data", len(data),
+    )
+    return hdr + data
+
+
 def main():
     passes = 0
     fails = 0
@@ -55,6 +83,8 @@ def main():
             return False
         except ValueError:
             return True
+        except Exception:
+            return False
 
     with tempfile.TemporaryDirectory() as td:
         td = Path(td)
@@ -78,7 +108,7 @@ def main():
               f"voices={len(vb)} total={total} len={len(blob)}")
 
         # 2. Valid Hydrogen .h2drumkit (tar.gz) with XML namespace, reversed velocity layers, non-hat "Open Conga",
-        #    AND a huge unused member (> MAX_MEMBER_BYTES) proving selective lazy reading ignores unused files!
+        #    AND a huge unused member (> MAX_MEMBER_BYTES) proving selective lazy reading ignores unused files
         xml = """<?xml version="1.0" encoding="UTF-8"?>
 <drumkit_info xmlns="http://www.hydrogen-music.org/drumkit">
   <name>H2 Lazy Kit</name>
@@ -102,7 +132,6 @@ def main():
             add_bytes("kit/sub/k_soft.wav", mk_wav(95.0))
             add_bytes("kit/conga.wav", mk_wav(300.0))
             add_bytes("kit/ohat.wav", mk_wav(5000.0))
-            # Huge unused non-voice member (exceeds MAX_MEMBER_BYTES if decompressed!)
             add_bytes("kit/unused_room_stem.bin", b"\x00" * (kit2os.MAX_MEMBER_BYTES + 1024))
         kname, found = kit2os.load_from_h2drumkit(h2_tar)
         check("tar.gz Hydrogen kit parses namespace/velocity/backslash and ignores oversized unused members",
@@ -110,7 +139,76 @@ def main():
               and found[0][0] == "k_loud.wav" and found[3][0] == "ohat.wav",
               f"name={kname!r} found={[(k, v[0]) for k, v in found.items()]}")
 
-        # 3. Hardening: zip-bomb selected member & _read_bounded streaming cap rejected cleanly without OOM
+        # 3. P2 Hydrogen path resolution: exact relative to drumkit.xml beats earlier spares/k.wav; ambiguous rejected
+        rel_zip = td / "rel_order.h2drumkit"
+        k_spare = mk_wav(400.0, n=1200)
+        k_real = mk_wav(65.0, n=2400)
+        rel_xml = "<drumkit_info><name>Rel Kit</name><instrumentList><instrument><name>Kick</name><filename>k.wav</filename></instrument></instrumentList></drumkit_info>"
+        with zipfile.ZipFile(rel_zip, "w") as zf:
+            zf.writestr("spares/k.wav", k_spare)
+            zf.writestr("kit/drumkit.xml", rel_xml)
+            zf.writestr("kit/k.wav", k_real)
+        _, rel_found = kit2os.load_from_h2drumkit(rel_zip)
+        amb_zip = td / "ambiguous.h2drumkit"
+        with zipfile.ZipFile(amb_zip, "w") as zf:
+            zf.writestr("spares/k.wav", k_spare)
+            zf.writestr("alt/k.wav", k_real)
+            zf.writestr("kit/drumkit.xml", rel_xml)
+        check("Hydrogen sample resolution prefers exact path relative to drumkit.xml and rejects ambiguous refs",
+              rel_found.get(0, (None, None))[1] == k_real and raises_val(lambda: kit2os.load_from_h2drumkit(amb_zip)),
+              f"selected_len={len(rel_found.get(0, (None, b''))[1])} want={len(k_real)}")
+
+        # 4. P2 Duration limits across sample rates (22.05, 44.1, 48, 96 kHz)
+        ok_96 = ok_22 = ok_44 = ok_48 = False
+        try:
+            s96, r96 = kit2os.read_wav_bytes(mk_fast_pcm8_wav(96000, 96000 * 16))  # valid 16s @ 96 kHz
+            ok_96 = (r96 == 96000 and len(s96) == 96000 * 16)
+        except Exception:
+            ok_96 = False
+        try:
+            s22, r22 = kit2os.read_wav_bytes(mk_fast_pcm8_wav(22050, 22050 * 29))
+            ok_22 = (r22 == 22050 and len(s22) == 22050 * 29)
+            s44, r44 = kit2os.read_wav_bytes(mk_fast_pcm8_wav(44100, 44100 * 2))
+            ok_44 = (r44 == 44100 and len(s44) == 44100 * 2)
+            s48, r48 = kit2os.read_wav_bytes(mk_fast_pcm8_wav(48000, 48000 * 2))
+            ok_48 = (r48 == 48000 and len(s48) == 48000 * 2)
+        except Exception:
+            pass
+        rej_22 = raises_val(lambda: kit2os.read_wav_bytes(mk_fast_pcm8_wav(22050, 22050 * 31)))  # 31s @ 22.05 kHz
+        rej_44 = raises_val(lambda: kit2os.read_wav_bytes(mk_fast_pcm8_wav(44100, 44100 * 31)))  # 31s @ 44.1 kHz
+        rej_48 = raises_val(lambda: kit2os.read_wav_bytes(mk_fast_pcm8_wav(48000, 48000 * 31)))  # 31s @ 48 kHz
+        rej_96 = raises_val(lambda: kit2os.read_wav_bytes(mk_fast_pcm8_wav(96000, 96000 * 31)))  # 31s @ 96 kHz
+        check("duration limit is sample-rate aware across 22.05/44.1/48/96 kHz (16s@96k ok, 31s@22.05k rejected)",
+              ok_96 and ok_22 and ok_44 and ok_48 and rej_22 and rej_44 and rej_48 and rej_96,
+              f"ok={(ok_96, ok_22, ok_44, ok_48)} rej={(rej_22, rej_44, rej_48, rej_96)}")
+
+        # 5. P2 Bounded FLAC decoding (when soundfile is installed): 35s stereo FLAC rejected with < 1 MiB peak alloc
+        if _sf is not None and _np is not None:
+            flac_buf = io.BytesIO()
+            _sf.write(flac_buf, _np.zeros((48000 * 35, 2), dtype="int16"), 48000, format="FLAC")
+            flac_bytes = flac_buf.getvalue()
+            tracemalloc.start()
+            rejected = raises_val(lambda: kit2os.read_audio_bytes(flac_bytes, "bomb.flac"))
+            _, peak_bytes = tracemalloc.get_traced_memory()
+            tracemalloc.stop()
+            check("bounded FLAC decoding rejects 35s stereo FLAC without decoding full buffer (< 1 MiB)",
+                  rejected and len(flac_bytes) < 100_000 and peak_bytes < 1024 * 1024,
+                  f"rejected={rejected} flac={len(flac_bytes)}B peak_alloc={peak_bytes}B")
+
+        # 6. P3 Truncated .tar.gz raises ValueError (not EOFError) and CLI exits cleanly with no traceback
+        trunc_tgz = td / "truncated.h2drumkit"
+        raw_tgz = h2_tar.read_bytes()
+        trunc_tgz.write_bytes(raw_tgz[:max(20, len(raw_tgz) // 3)])
+        cli_res = subprocess.run(
+            [sys.executable, "-S", str(KIT2OS_PATH), str(trunc_tgz), "-o", str(td / "out.oskit")],
+            capture_output=True, text=True,
+        )
+        check("truncated .tar.gz raises ValueError and CLI fails cleanly without traceback",
+              raises_val(lambda: kit2os.load_from_h2drumkit(trunc_tgz))
+              and cli_res.returncode != 0 and "Traceback" not in cli_res.stderr and "error:" in cli_res.stderr,
+              f"rc={cli_res.returncode} stderr={cli_res.stderr.strip()[:120]!r}")
+
+        # 7. Hardening: zip-bomb selected member & _read_bounded streaming cap rejected cleanly without OOM
         bomb_zip = td / "bomb.h2drumkit"
         with zipfile.ZipFile(bomb_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             zf.writestr("kick.wav", b"\x00" * (kit2os.MAX_MEMBER_BYTES + 4096))
@@ -119,29 +217,23 @@ def main():
               and raises_val(lambda: kit2os._read_bounded(io.BytesIO(b"x" * 1025), 1024, "stream"))
               and kit2os._read_bounded(io.BytesIO(b"x" * 1024), 1024, "stream") == b"x" * 1024)
 
-        # 4. Hardening: oversized drumkit.xml rejected
+        # 8. Hardening: oversized drumkit.xml, excessive archive members, path traversal rejected
         bigxml_zip = td / "bigxml.h2drumkit"
         with zipfile.ZipFile(bigxml_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             zf.writestr("drumkit.xml", b" " * (kit2os.MAX_XML_BYTES + 4096))
-        check("oversized drumkit.xml rejected",
-              raises_val(lambda: kit2os.load_from_h2drumkit(bigxml_zip)))
-
-        # 5. Hardening: excessive archive member count rejected
         many_zip = td / "many.h2drumkit"
         with zipfile.ZipFile(many_zip, "w") as zf:
             for i in range(kit2os.MAX_ARCHIVE_MEMBERS + 5):
                 zf.writestr(f"f{i}.txt", b"x")
-        check("archive exceeding member count limit rejected",
-              raises_val(lambda: kit2os.load_from_h2drumkit(many_zip)))
-
-        # 6. Hardening: path traversal rejected
         trav_zip = td / "trav.h2drumkit"
         with zipfile.ZipFile(trav_zip, "w") as zf:
             zf.writestr("../evil/kick.wav", mk_wav(80.0))
-        check("path traversal member rejected",
-              raises_val(lambda: kit2os.load_from_h2drumkit(trav_zip)))
+        check("oversized XML, excessive member count, and path traversal rejected",
+              raises_val(lambda: kit2os.load_from_h2drumkit(bigxml_zip))
+              and raises_val(lambda: kit2os.load_from_h2drumkit(many_zip))
+              and raises_val(lambda: kit2os.load_from_h2drumkit(trav_zip)))
 
-        # 7. Hardening: malformed archive, malformed XML, NaN float WAV, excessive sample count
+        # 9. Hardening: malformed archive, malformed XML, bad WAV headers/unsupported tag, NaN WAV rejected
         bad_arc = td / "corrupt.h2drumkit"
         bad_arc.write_bytes(b"not a tar or zip file at all")
         bad_xml = td / "badxml.h2drumkit"
@@ -151,21 +243,25 @@ def main():
             "<4sI4s4sIHHIIHH4sIf",
             b"RIFF", 40, b"WAVE", b"fmt ", 16, 3, 1, 48000, 192000, 4, 32, b"data", 4, float("nan"),
         )
-        big_hdr_wav = struct.pack(
-            "<4sI4s4sIHHIIHH4sI",
-            b"RIFF", 36, b"WAVE", b"fmt ", 16, 1, 1, 48000, 96000, 2, 16, b"data", 0,
-        ) + (b"\x00\x00" * (kit2os.MAX_INPUT_SAMPLES + 2))
-        big_hdr_wav = big_hdr_wav[:40] + struct.pack("<I", (kit2os.MAX_INPUT_SAMPLES + 2) * 2) + big_hdr_wav[44:]
-        check("malformed archive, malformed XML, NaN WAV, and oversized sample count rejected",
+        bad_tag_wav = struct.pack(
+            "<4sI4s4sIHHIIHH4sIH",
+            b"RIFF", 38, b"WAVE", b"fmt ", 16, 6, 1, 48000, 96000, 2, 16, b"data", 2, 0,
+        )
+        bad_sr_wav = struct.pack(
+            "<4sI4s4sIHHIIHH4sIH",
+            b"RIFF", 38, b"WAVE", b"fmt ", 16, 1, 1, 1000, 2000, 2, 16, b"data", 2, 0,
+        )
+        check("malformed archive, malformed XML, bad WAV format/rate, and NaN WAV rejected",
               raises_val(lambda: kit2os.load_from_h2drumkit(bad_arc))
               and raises_val(lambda: kit2os.load_from_h2drumkit(bad_xml))
               and raises_val(lambda: kit2os.read_wav_bytes(nan_wav))
-              and raises_val(lambda: kit2os.read_wav_bytes(big_hdr_wav)))
+              and raises_val(lambda: kit2os.read_wav_bytes(bad_tag_wav))
+              and raises_val(lambda: kit2os.read_wav_bytes(bad_sr_wav)))
 
-        # 8. Edge cases: UTF-8 multi-byte name truncation & CLI parameter bounds
+        # 10. Edge cases: UTF-8 multi-byte name truncation & CLI parameter bounds
         utf_blob, _ = kit2os.build_oskit({0: ("kick.wav", mk_wav(70.0))}, "Ä" * 20)
         nm_field = utf_blob[24:56]
-        decoded_nm = nm_field.split(b"\x00", 1)[0].decode("utf-8")  # raises UnicodeDecodeError if split mid-char
+        decoded_nm = nm_field.split(b"\x00", 1)[0].decode("utf-8")
         check("UTF-8 name truncation preserves valid UTF-8 and NUL termination",
               nm_field[-1] == 0 and len(decoded_nm) == 15 and decoded_nm == "Ä" * 15,
               f"len={len(decoded_nm)}")

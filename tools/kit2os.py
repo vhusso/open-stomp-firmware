@@ -52,7 +52,26 @@ MAX_TAR_SCAN_BYTES = 256 * 1024 * 1024                   # 256 MiB max decompres
 MAX_ARCHIVE_MEMBERS = 2048                               # max entries inspected in an archive
 MAX_XML_BYTES = 1 * 1024 * 1024                          # 1 MiB max drumkit.xml
 MAX_MEMBER_BYTES = 16 * 1024 * 1024                      # 16 MiB max single audio file / member
-MAX_INPUT_SAMPLES = 48000 * 30                           # 30 s max input frames per voice
+MAX_INPUT_SECONDS = 30.0                                 # 30 s max duration per voice (at source sample rate)
+MAX_INPUT_CHANNELS = 8                                   # max channels per input file
+MIN_SAMPLE_RATE = 8000
+MAX_SAMPLE_RATE = 384000
+MAX_DECODED_FRAMES = 3_000_000                           # independent decoded mono frame cap (~24 MiB float64)
+
+
+def _max_frames_for_rate(sr: int) -> int:
+    return min(MAX_DECODED_FRAMES, int(math.floor(sr * MAX_INPUT_SECONDS)))
+
+
+def _validate_audio_meta(sr: int, ch: int, frames: int, label: str = "audio"):
+    if not (MIN_SAMPLE_RATE <= sr <= MAX_SAMPLE_RATE):
+        raise ValueError(f"unsupported sample rate {sr} Hz in {label}")
+    if not (1 <= ch <= MAX_INPUT_CHANNELS):
+        raise ValueError(f"unsupported channel count {ch} in {label}")
+    max_frames = _max_frames_for_rate(sr)
+    if frames > max_frames:
+        dur = frames / float(sr)
+        raise ValueError(f"{label} exceeds limits ({frames} frames / {dur:.2f}s > {MAX_INPUT_SECONDS:.0f}s or {MAX_DECODED_FRAMES} frames)")
 
 
 def read_wav_bytes(data: bytes):
@@ -78,8 +97,7 @@ def read_wav_bytes(data: bytes):
     if ch < 1 or sr <= 0 or bits not in (8, 16, 24, 32, 64) or align < ch * (bits // 8):
         raise ValueError("bad WAV header")
     n = len(raw) // align
-    if n > MAX_INPUT_SAMPLES:
-        raise ValueError(f"WAV sample count {n} exceeds limit {MAX_INPUT_SAMPLES}")
+    _validate_audio_meta(sr, ch, n, "WAV")
     w = bits // 8
     out = []
     inv_ch = 1.0 / ch
@@ -116,15 +134,29 @@ def read_audio_bytes(data: bytes, name: str = ""):
     if data[:4] == b"RIFF" and data[8:12] == b"WAVE":
         return read_wav_bytes(data)
     if _sf is not None:
-        arr, sr = _sf.read(io.BytesIO(data), dtype="float64", always_2d=True)
-        if len(arr) > MAX_INPUT_SAMPLES:
-            raise ValueError(f"audio sample count {len(arr)} exceeds limit {MAX_INPUT_SAMPLES}: {name}")
-        mono = (arr.mean(axis=1)).tolist()
+        label = name or "audio"
+        try:
+            with _sf.SoundFile(io.BytesIO(data)) as f:
+                sr = int(f.samplerate)
+                ch = int(f.channels)
+                declared = int(f.frames) if f.frames is not None and f.frames >= 0 else 0
+                _validate_audio_meta(sr, ch, declared, label)
+                max_frames = _max_frames_for_rate(sr)
+                mono = []
+                for blk in f.blocks(blocksize=4096, dtype="float64", always_2d=True):
+                    if len(mono) + len(blk) > max_frames:
+                        raise ValueError(f"{label} exceeds decoded frame/duration limit ({max_frames} frames at {sr} Hz)")
+                    chunk = blk.mean(axis=1).tolist()
+                    if not all(math.isfinite(v) for v in chunk):
+                        raise ValueError(f"audio contains non-finite samples: {label}")
+                    mono.extend(chunk)
+        except ValueError:
+            raise
+        except Exception as exc:
+            raise ValueError(f"cannot decode audio {label}: {exc}") from exc
         if not mono:
-            raise ValueError(f"empty audio: {name}")
-        if not all(math.isfinite(v) for v in mono):
-            raise ValueError(f"audio contains non-finite samples: {name}")
-        return mono, int(sr)
+            raise ValueError(f"empty audio: {label}")
+        return mono, sr
     raise ValueError(f"unsupported audio format for {name or 'input'} (install soundfile for FLAC/OGG)")
 
 
@@ -365,8 +397,17 @@ def load_from_h2drumkit(path: Path):
                     cand = _norm_member_path(chosen_fn)
                 except ValueError:
                     continue
-                key = next((k for k in meta if k.endswith("/" + cand) or k == cand or
-                            (base_dir != "." and k == f"{base_dir}/{cand}")), None)
+                # Resolve strictly: (1) exact relative to drumkit.xml, (2) exact normalized path, (3) unique suffix
+                rel = f"{base_dir}/{cand}" if base_dir not in ("", ".") else cand
+                if rel in meta:
+                    key = rel
+                elif cand in meta:
+                    key = cand
+                else:
+                    matches = [k for k in sorted(meta) if k.endswith("/" + cand)]
+                    if len(matches) > 1:
+                        raise ValueError(f"ambiguous sample reference {cand!r} in drumkit.xml: {matches}")
+                    key = matches[0] if len(matches) == 1 else None
                 if key is not None:
                     selected[idx] = key
         # Fallback: match member filenames directly using metadata only (still no decompression)
@@ -432,7 +473,7 @@ def load_from_h2drumkit(path: Path):
                         return _read_bounded(stream, limit, key)
 
                 return _select_and_read(entries, _read_tar)
-    except (tarfile.TarError, zipfile.BadZipFile, zlib.error, RuntimeError, OSError) as exc:
+    except (tarfile.TarError, zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, OSError) as exc:
         raise ValueError(f"cannot open archive {path}: {exc}") from exc
 
 

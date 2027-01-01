@@ -32,8 +32,11 @@ Converts WAV files (pure Python stdlib, 8/16/24/32-bit PCM and 32/64-bit float, 
 1.x XML namespaces and velocity-layer selection) into `.oskit` v1.
 
 Archive extraction is selective and bounded: only `drumkit.xml` (`<= 1 MiB`) and up to 5 chosen voice members
-(`<= 16 MiB` each, `<= 30 s` decoded) are read, archives are capped at `64 MiB` / `2048` entries, and path
-traversal entries are rejected. Deterministic coverage lives in `tests/kit2os_check.py`.
+(`<= 16 MiB` each, `<= 30 s` at the source sample rate, `<= 3,000,000` decoded mono frames, `<= 8` channels,
+8–384 kHz) are decoded via bounded block reads. Archives are capped at `64 MiB` compressed / `256 MiB` scanned /
+`2048` entries, path-traversal entries are rejected, Hydrogen `<filename>` references resolve relative to
+`drumkit.xml` first (rejecting ambiguous suffix matches), and truncated/corrupt archives fail cleanly.
+Deterministic coverage lives in `tests/kit2os_check.py`.
 
 ## Storage, audio safety, and USB commands
 
