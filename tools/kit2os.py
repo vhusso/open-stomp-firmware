@@ -46,6 +46,11 @@ DEFAULT_MAX_SAMPLES = 65400                              # fits 32 flash pool se
 DEFAULT_CAPS_MS = (280.0, 300.0, 110.0, 550.0, 110.0)   # total 1350 ms = 64800 samples < 65400
 DEFAULT_GAINS = (1.10, 1.05, 0.72, 0.68, 0.95)
 DEFAULT_CHOKES = (0, 0, 1 << 3, 0, 0)                    # DR_HAT (2) chokes DR_OHAT (3)
+MAX_ARCHIVE_BYTES = 64 * 1024 * 1024                     # 64 MiB max .h2drumkit archive size
+MAX_ARCHIVE_MEMBERS = 2048                               # max entries inspected in an archive
+MAX_XML_BYTES = 1 * 1024 * 1024                          # 1 MiB max drumkit.xml
+MAX_MEMBER_BYTES = 16 * 1024 * 1024                      # 16 MiB max single audio file / member
+MAX_INPUT_SAMPLES = 48000 * 30                           # 30 s max input frames per voice
 
 
 def read_wav_bytes(data: bytes):
@@ -71,6 +76,8 @@ def read_wav_bytes(data: bytes):
     if ch < 1 or sr <= 0 or bits not in (8, 16, 24, 32, 64) or align < ch * (bits // 8):
         raise ValueError("bad WAV header")
     n = len(raw) // align
+    if n > MAX_INPUT_SAMPLES:
+        raise ValueError(f"WAV sample count {n} exceeds limit {MAX_INPUT_SAMPLES}")
     w = bits // 8
     out = []
     inv_ch = 1.0 / ch
@@ -108,9 +115,13 @@ def read_audio_bytes(data: bytes, name: str = ""):
         return read_wav_bytes(data)
     if _sf is not None:
         arr, sr = _sf.read(io.BytesIO(data), dtype="float64", always_2d=True)
+        if len(arr) > MAX_INPUT_SAMPLES:
+            raise ValueError(f"audio sample count {len(arr)} exceeds limit {MAX_INPUT_SAMPLES}: {name}")
         mono = (arr.mean(axis=1)).tolist()
         if not mono:
             raise ValueError(f"empty audio: {name}")
+        if not all(math.isfinite(v) for v in mono):
+            raise ValueError(f"audio contains non-finite samples: {name}")
         return mono, int(sr)
     raise ValueError(f"unsupported audio format for {name or 'input'} (install soundfile for FLAC/OGG)")
 
@@ -249,8 +260,40 @@ def _find_all_local(elem, tag):
     return [e for e in elem.iter() if _local_tag(e) == tag]
 
 
+def _read_bounded(stream, limit: int, label: str) -> bytes:
+    """Read up to limit bytes from stream in chunks; raise ValueError immediately if exceeded."""
+    chunks = []
+    total = 0
+    while True:
+        chunk = stream.read(min(65536, limit - total + 1))
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > limit:
+            raise ValueError(f"{label} exceeds decompressed size limit ({limit} bytes)")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _read_file_bounded(path: Path, limit: int = MAX_MEMBER_BYTES) -> bytes:
+    if path.stat().st_size > limit:
+        raise ValueError(f"{path.name} exceeds size limit ({limit} bytes)")
+    with path.open("rb") as f:
+        return _read_bounded(f, limit, path.name)
+
+
+def _norm_member_path(raw: str) -> str:
+    norm = raw.replace("\\", "/")
+    if "\x00" in norm or norm.startswith("/"):
+        raise ValueError(f"unsafe archive path: {raw!r}")
+    parts = [p for p in norm.split("/") if p not in ("", ".")]
+    if not parts or any(p == ".." for p in parts):
+        raise ValueError(f"unsafe archive path: {raw!r}")
+    return "/".join(parts)
+
+
 def load_from_folder(folder: Path):
-    """Find the 5 voice files inside a folder."""
+    """Find the 5 voice files inside a folder (bounded file reads)."""
     audio_exts = {".wav", ".flac", ".ogg", ".aiff", ".aif"}
     found = {}
     for p in sorted(folder.iterdir()):
@@ -258,78 +301,135 @@ def load_from_folder(folder: Path):
             continue
         idx = _match_voice_name(p.stem)
         if idx is not None and idx not in found:
-            found[idx] = (p.name, p.read_bytes())
+            found[idx] = (p.name, _read_file_bounded(p))
     return found
 
 
 def load_from_h2drumkit(path: Path):
-    """Extract the 5 voices from a Hydrogen .h2drumkit (tar.gz/tar/zip)."""
-    members = {}
+    """Extract only drumkit.xml and up to 5 selected voices from a Hydrogen .h2drumkit (tar.gz/tar/zip)."""
+    try:
+        arc_size = path.stat().st_size
+    except OSError as exc:
+        raise ValueError(f"cannot stat archive {path}: {exc}") from exc
+    if arc_size > MAX_ARCHIVE_BYTES:
+        raise ValueError(f"archive {path.name} exceeds size limit ({MAX_ARCHIVE_BYTES} bytes)")
+
+    audio_exts = {".wav", ".flac", ".ogg", ".aiff", ".aif"}
+
+    def _select_and_read(entries, read_member):
+        """Given ordered (norm_path, declared_size) entries and lazy reader, load only XML + <=5 voices."""
+        meta = {}
+        for norm, size in entries:
+            if norm not in meta:
+                meta[norm] = size
+        xml_key = next((k for k in meta if Path(k).name == "drumkit.xml"), None)
+        selected = {}
+        kit_name = path.stem
+        if xml_key is not None:
+            if meta[xml_key] > MAX_XML_BYTES:
+                raise ValueError(f"drumkit.xml exceeds size limit ({MAX_XML_BYTES} bytes)")
+            xml_bytes = read_member(xml_key, MAX_XML_BYTES)
+            base_dir = str(Path(xml_key).parent)
+            try:
+                root = ET.fromstring(xml_bytes)
+            except ET.ParseError as exc:
+                raise ValueError(f"invalid drumkit.xml in {path}: {exc}") from exc
+            nm = _child_text(root, "name")
+            if nm:
+                kit_name = nm
+            for inst in _find_all_local(root, "instrument"):
+                iname = _child_text(inst, "name") or ""
+                idx = _match_voice_name(iname)
+                if idx is None or idx in selected:
+                    continue
+                comps = _find_all_local(inst, "instrumentComponent")
+                scope = comps[0] if comps else inst
+                layers = _find_all_local(scope, "layer")
+                chosen_fn = None
+                if layers:
+                    def _layer_max(el):
+                        try:
+                            return float(_child_text(el, "max") or 1.0)
+                        except ValueError:
+                            return 1.0
+                    layers_sorted = sorted(layers, key=_layer_max)
+                    chosen = layers_sorted[min(len(layers_sorted) - 1, int(len(layers_sorted) * 0.75))]
+                    chosen_fn = _child_text(chosen, "filename")
+                else:
+                    chosen_fn = _child_text(inst, "filename")
+                if not chosen_fn:
+                    continue
+                try:
+                    cand = _norm_member_path(chosen_fn)
+                except ValueError:
+                    continue
+                key = next((k for k in meta if k.endswith("/" + cand) or k == cand or
+                            (base_dir != "." and k == f"{base_dir}/{cand}")), None)
+                if key is not None:
+                    selected[idx] = key
+        # Fallback: match member filenames directly using metadata only (still no decompression)
+        for k in sorted(meta):
+            p = Path(k)
+            if p.suffix.lower() not in audio_exts:
+                continue
+            idx = _match_voice_name(p.stem)
+            if idx is not None and idx not in selected:
+                selected[idx] = k
+
+        found = {}
+        for idx, key in selected.items():
+            if meta[key] > MAX_MEMBER_BYTES:
+                raise ValueError(f"{key} exceeds decompressed size limit ({MAX_MEMBER_BYTES} bytes)")
+            found[idx] = (Path(key).name, read_member(key, MAX_MEMBER_BYTES))
+        return kit_name, found
+
     try:
         if zipfile.is_zipfile(path):
             with zipfile.ZipFile(path) as zf:
-                for info in zf.infolist():
-                    if not info.is_dir():
-                        members[info.filename.replace("\\", "/")] = zf.read(info.filename)
+                infos = zf.infolist()
+                if len(infos) > MAX_ARCHIVE_MEMBERS:
+                    raise ValueError(f"archive exceeds member limit ({MAX_ARCHIVE_MEMBERS})")
+                by_norm = {}
+                entries = []
+                for info in infos:
+                    if info.is_dir():
+                        continue
+                    norm = _norm_member_path(info.filename)
+                    if norm not in by_norm:
+                        by_norm[norm] = info
+                        entries.append((norm, info.file_size))
+
+                def _read_zip(key, limit):
+                    with zf.open(by_norm[key]) as stream:
+                        return _read_bounded(stream, limit, key)
+
+                return _select_and_read(entries, _read_zip)
         else:
             with tarfile.open(path, "r:*") as tf:
-                for m in tf.getmembers():
-                    if m.isfile():
-                        f = tf.extractfile(m)
-                        if f is not None:
-                            members[m.name.replace("\\", "/")] = f.read()
+                by_norm = {}
+                entries = []
+                count = 0
+                for m in tf:
+                    count += 1
+                    if count > MAX_ARCHIVE_MEMBERS:
+                        raise ValueError(f"archive exceeds member limit ({MAX_ARCHIVE_MEMBERS})")
+                    if not m.isfile():
+                        continue
+                    norm = _norm_member_path(m.name)
+                    if norm not in by_norm:
+                        by_norm[norm] = m
+                        entries.append((norm, m.size))
+
+                def _read_tar(key, limit):
+                    stream = tf.extractfile(by_norm[key])
+                    if stream is None:
+                        raise ValueError(f"cannot read member {key}")
+                    with stream:
+                        return _read_bounded(stream, limit, key)
+
+                return _select_and_read(entries, _read_tar)
     except (tarfile.TarError, zipfile.BadZipFile, OSError) as exc:
         raise ValueError(f"cannot open archive {path}: {exc}") from exc
-
-    xml_key = next((k for k in members if Path(k).name == "drumkit.xml"), None)
-    found = {}
-    kit_name = path.stem
-    if xml_key is not None:
-        base_dir = str(Path(xml_key).parent)
-        try:
-            root = ET.fromstring(members[xml_key])
-        except ET.ParseError as exc:
-            raise ValueError(f"invalid drumkit.xml in {path}: {exc}") from exc
-        nm = _child_text(root, "name")
-        if nm:
-            kit_name = nm
-        for inst in _find_all_local(root, "instrument"):
-            iname = _child_text(inst, "name") or ""
-            idx = _match_voice_name(iname)
-            if idx is None or idx in found:
-                continue
-            # Prefer first component (close mic) when Hydrogen 1.x instrumentComponents exist
-            comps = _find_all_local(inst, "instrumentComponent")
-            scope = comps[0] if comps else inst
-            layers = _find_all_local(scope, "layer")
-            chosen_fn = None
-            if layers:
-                def _layer_max(el):
-                    try:
-                        return float(_child_text(el, "max") or 1.0)
-                    except ValueError:
-                        return 1.0
-                layers_sorted = sorted(layers, key=_layer_max)
-                chosen = layers_sorted[min(len(layers_sorted) - 1, int(len(layers_sorted) * 0.75))]
-                chosen_fn = _child_text(chosen, "filename")
-            else:
-                chosen_fn = _child_text(inst, "filename")
-            if not chosen_fn:
-                continue
-            cand = chosen_fn.replace("\\", "/").lstrip("./")
-            key = next((k for k in members if k.endswith("/" + cand) or k == cand or
-                        (base_dir != "." and k == f"{base_dir}/{cand}")), None)
-            if key is not None:
-                found[idx] = (Path(key).name, members[key])
-    # Fallback: match member filenames directly
-    for k, blob in sorted(members.items()):
-        p = Path(k)
-        if p.suffix.lower() not in {".wav", ".flac", ".ogg", ".aiff", ".aif"}:
-            continue
-        idx = _match_voice_name(p.stem)
-        if idx is not None and idx not in found:
-            found[idx] = (p.name, blob)
-    return kit_name, found
 
 
 def _encode_name32(name: str) -> bytes:
@@ -435,7 +535,10 @@ def main():
         arg = getattr(a, vname)
         if arg:
             p = Path(arg)
-            voice_blobs[v] = (p.name, p.read_bytes())
+            try:
+                voice_blobs[v] = (p.name, _read_file_bounded(p))
+            except (OSError, ValueError) as exc:
+                raise SystemExit(f"error: {exc}") from exc
 
     if not voice_blobs:
         raise SystemExit("no drum samples provided (pass a folder/.h2drumkit or --kick/--snare/--hat/--ohat/--rim)")
