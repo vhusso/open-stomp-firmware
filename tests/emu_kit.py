@@ -4,11 +4,15 @@
     python3 -I tests/emu_kit.py firmware/build/v7-ui.elf [kit.oskit]
 
 Exercises the real compiled firmware against an emulated NOR flash:
-  kitlist -> kitput (upload via command() + link_poll() + CRC + validation + POOL_KIT) ->
-  pool map ('k' sectors) -> Drums UI label -> drums_process() finite sampled audio ->
-  pooldrop slots persistence -> dr_kit 0 (Synth fallback) -> dr_kit 1 (reload from flash) ->
-  empty-slot & corrupt-kit audio continuity (no repeated kit_gen/flash_read/DSP-pause) ->
-  recovery via kitput -> error rejections -> kitdel.
+  - Scratch & sentinel isolation invariants (0x20240000..0x20280000, STOP in ITCM guard)
+  - kitlist -> kitput via real command() + link_poll() -> pool map 'k' -> Drums UI label
+  - Protocol-accurate percent-encoding across spaces, &, %, punctuation, UTF-8, and 31-byte names
+  - drums_process() sample finiteness (math.isfinite on every sample)
+  - pooldrop slots persistence across rescan and reload
+  - P1 preset DSP pause ownership (real audio_dsp_pause / paused variable)
+  - P1 strict decimal command validation (overflow, decimals, trailing junk, extra args)
+  - P2 PCM-only flash corruption detection via pool_verify(), zero-repeat fallback, and recovery
+  - Empty-slot & structurally-corrupt kit fallback continuity and recovery
 """
 import math
 import struct
@@ -24,14 +28,31 @@ from unicorn.arm_const import (
 )
 
 
+def pct_encode(s: str) -> str:
+    """Match firmware put_pct() (apps/v7-ui/main.c): every UTF-8 byte outside A-Za-z0-9._- as %XX."""
+    out = []
+    for b in s.encode("utf-8"):
+        ch = chr(b)
+        if ("a" <= ch <= "z") or ("A" <= ch <= "Z") or ("0" <= ch <= "9") or ch in "._-":
+            out.append(ch)
+        else:
+            out.append(f"%{b:02X}")
+    return "".join(out)
+
+
 def make_synthetic_kit(name="Test Acoustic"):
     vlen = (2400, 2400, 1200, 4800, 1200)
     vgain = (1.1, 1.05, 0.72, 0.68, 0.95)
     vchoke = (0, 0, 1 << 3, 0, 0)
     total = sum(vlen)
-    nm = name.encode("utf-8")[:31]
+    nm = bytearray()
+    for ch in name:
+        b = ch.encode("utf-8")
+        if len(nm) + len(b) > 31:
+            break
+        nm += b
     nm += b"\x00" * (32 - len(nm))
-    hdr = struct.pack("<4sIIIII32sII", b"OSKT", 1, 48000, 5, total, 0, nm, 0, 0)
+    hdr = struct.pack("<4sIIIII32sII", b"OSKT", 1, 48000, 5, total, 0, bytes(nm), 0, 0)
     vt = bytearray()
     pcm = bytearray()
     off = 0
@@ -48,11 +69,31 @@ def make_synthetic_kit(name="Test Acoustic"):
 
 def main():
     elf_path = sys.argv[1] if len(sys.argv) > 1 else "firmware/build/v7-ui.elf"
-    kit_bytes = Path(sys.argv[2]).read_bytes() if len(sys.argv) > 2 else make_synthetic_kit()
+    kit_bytes = Path(sys.argv[2]).read_bytes() if len(sys.argv) > 2 else make_synthetic_kit("Rock & Roll")
     kit_name = kit_bytes[24:56].split(b"\x00", 1)[0].decode("utf-8")
 
     elf = ELFFile(open(elf_path, "rb"))
-    sym = {s.name: s["st_value"] for s in elf.get_section_by_name(".symtab").iter_symbols()}
+    sym = {s.name: s["st_value"] for s in elf.get_section_by_name(".symtab").iter_symbols()
+           if s["st_shndx"] != "SHN_UNDEF"}
+
+    # Emulator-only scratch in 0x20240000..0x20280000 (past the app's 256 KiB OCRAM) and STOP in ITCM guard
+    CMD_BUF = 0x20240000
+    OUT_BUF = 0x20241000
+    STOP = 0x3FF00
+    SP_TOP = sym["__stack_top"]
+
+    # Startup memory-isolation invariants
+    assert sym["__ocram_end"] <= 0x20240000, f"OCRAM grew past 256 KiB: {sym['__ocram_end']:#x}"
+    assert sym["__modcode_end"] <= STOP < 0x40000, f"STOP overlaps ITCM: {STOP:#x}"
+    assert sym["__bss_end"] + 0x6000 <= SP_TOP <= 0x20040000, f"SP out of DTCM stack: {SP_TOP:#x}"
+    scratch_ranges = (("CMD_BUF", CMD_BUF, 0x1000), ("OUT_BUF", OUT_BUF, 0x1000))
+    for nm, a, sz in scratch_ranges:
+        b = a + sz
+        assert 0x20240000 <= a < b <= 0x20280000, f"{nm} outside emulator OCRAM: {a:#x}..{b:#x}"
+        for sec in elf.iter_sections():
+            if (sec["sh_flags"] & 0x2) and sec["sh_size"]:
+                sa, sb = sec["sh_addr"], sec["sh_addr"] + sec["sh_size"]
+                assert b <= sa or a >= sb, f"{nm} overlaps {sec.name} ({sa:#x}..{sb:#x})"
 
     mu = Uc(UC_ARCH_ARM, UC_MODE_THUMB | UC_MODE_MCLASS)
     mu.ctl_set_cpu_model(UC_CPU_ARM_CORTEX_M7)
@@ -72,9 +113,8 @@ def main():
         if sec.name in (".bss", ".usbram", ".ocram"):
             mu.mem_write(sec["sh_addr"], bytes(sec["sh_size"]))
     mu.mem_write(0xE000ED88, struct.pack("<I", 0xF << 20))  # enable FPU
+    mu.mem_write(STOP, b"\x00\xbf\x00\xbf")
 
-    SENT = 0x2003FFF0
-    mu.mem_write(SENT, b"\x00\xbe")
     FLASH_SIZE = 0x1000000
     flash = bytearray(b"\xff" * FLASH_SIZE)
 
@@ -138,10 +178,6 @@ def main():
         del usb_rx[:n]
         uc.reg_write(UC_ARM_REG_R0, n)
 
-    def st_audio_dsp_pause(uc):
-        if uc.reg_read(UC_ARM_REG_R0):
-            counters["dsp_pause"] += 1
-
     add_stub("flash_read", st_flash_read)
     add_stub("flash_erase_4k", st_flash_erase_4k)
     add_stub("flash_program", st_flash_program)
@@ -152,16 +188,26 @@ def main():
     add_stub("usb_read_line", lambda uc: uc.reg_write(UC_ARM_REG_R0, 0))
     add_stub("ble_read_line", lambda uc: uc.reg_write(UC_ARM_REG_R0, 0))
     add_stub("midi_poll", lambda uc: None)
-    add_stub("audio_dsp_pause", st_audio_dsp_pause)
     add_stub("ui_message", lambda uc: None)
 
+    # Observe real audio_dsp_pause() without stubbing it so the real `paused` flag is exercised
+    if "audio_dsp_pause" in sym:
+        pa = sym["audio_dsp_pause"] & ~1
+        mu.hook_add(
+            UC_HOOK_CODE,
+            lambda uc, a, sz, ud: counters.__setitem__("dsp_pause", counters["dsp_pause"] + (1 if uc.reg_read(UC_ARM_REG_R0) else 0)),
+            begin=pa, end=pa,
+        )
+
     def call(name, r0=0, r1=0, r2=0):
-        mu.reg_write(UC_ARM_REG_SP, 0x2003FE00)
-        mu.reg_write(UC_ARM_REG_LR, SENT | 1)
+        mu.reg_write(UC_ARM_REG_SP, SP_TOP)
+        mu.reg_write(UC_ARM_REG_LR, STOP | 1)
         mu.reg_write(UC_ARM_REG_R0, r0)
         mu.reg_write(UC_ARM_REG_R1, r1)
         mu.reg_write(UC_ARM_REG_R2, r2)
-        mu.emu_start(sym[name] | 1, SENT)
+        mu.emu_start(sym[name] | 1, STOP, timeout=30_000_000)
+        if mu.reg_read(UC_ARM_REG_PC) != STOP:
+            raise RuntimeError(f"{name} did not return (pc={mu.reg_read(UC_ARM_REG_PC):#x})")
         return mu.reg_read(UC_ARM_REG_R0)
 
     def rd_u32(a):
@@ -182,9 +228,6 @@ def main():
             b += ch
         return b.decode("utf-8", errors="replace")
 
-    CMD_BUF = 0x2003F400
-    OUT_BUF = 0x2003F000
-
     # struct drums layout (firmware/dsp/drums.h): pat(0), bpm(4), level(8), cmd(12), kit(16), kit_gen(20)
     DR_KIT_OFF = 16
     DR_GEN_OFF = 20
@@ -196,7 +239,7 @@ def main():
         return usb_out.decode("utf-8", errors="replace").strip()
 
     def kitput(slot, data, crc=None):
-        """Drive kit upload end-to-end through command() and link_poll() (no struct offset pokes)."""
+        """Drive kit upload end-to-end through command() and link_poll()."""
         c = (zlib.crc32(data) & 0xFFFFFFFF) if crc is None else crc
         r = cmd(f"kitput {slot} {len(data)} {c}")
         if r != "ready":
@@ -250,9 +293,9 @@ def main():
     check("lab_dr_kit(0) is Synth, lab_dr_kit(1) is (empty)",
           rd_cstr(call("lab_dr_kit", 0)) == "Synth" and rd_cstr(call("lab_dr_kit", 1)) == "(empty)")
 
-    # 1. Upload kit to slot 1 via real command() + link_poll()
+    # 1. Upload kit to slot 1 via real command() + link_poll() (verifies protocol-accurate percent-encoding)
     r1 = kitput(1, kit_bytes)
-    pct_name = kit_name.replace(" ", "%20")
+    pct_name = pct_encode(kit_name)
     check("kitput slot 1 stores and activates kit via link_poll", r1 == f"ok kitput 1 {pct_name}", r1)
 
     r_list = cmd("kitlist")
@@ -264,14 +307,93 @@ def main():
     r_pool = cmd("pool")
     check("pool map marks POOL_KIT sectors with 'k'", "k" in r_pool.split("map=")[-1], r_pool[:80])
 
-    # 2. Sampled audio check: every sample finite
+    # 2. Protocol percent-encoding matrix (spaces, &, %, punctuation, UTF-8, max 31-byte name)
+    special_names = [
+        "Rock & Roll",
+        "100% Pure! (Live)",
+        "Rumpu ÄÖ",
+        "A" * 31,
+    ]
+    enc_ok = True
+    enc_detail = []
+    for nm in special_names:
+        b = make_synthetic_kit(nm)
+        exp = pct_encode(nm)
+        rr = kitput(3, b)
+        rl = cmd("kitlist")
+        ui_nm = rd_cstr(call("lab_dr_kit", 3))
+        if rr != f"ok kitput 3 {exp}" or f"3={exp}" not in rl or ui_nm != nm:
+            enc_ok = False
+            enc_detail.append((nm, rr, rl, ui_nm))
+    cmd("kitdel 3")
+    cmd("dr_kit 1")
+    call("prefs_apply")
+    check("kit name percent-encoding covers spaces, &, %, punctuation, UTF-8, and 31-byte max",
+          enc_ok, str(enc_detail))
+
+    # 3. Sampled audio check: every sample finite
     mu.mem_write(sym["DR"] + 0, struct.pack("<iff", 1, 120.0, 1.0))
     call("drums_cmd", sym["DR"], 1)
     peak, nf = run_audio(16)
     check("drums_process produces finite sampled audio from SDRAM kit", nf == 0 and 0.05 < peak < 1.05,
           f"peak={peak:.3f} nonfinite={nf}")
 
-    # 3. Regression: pooldrop slots (Manager restore) must preserve uploaded POOL_KIT kits
+    # 4. P1 Regression: preset_hold DSP pause ownership preserved across boot/sync/upload/fail, resumed normally
+    call("audio_dsp_pause", 1)
+    wr_u32(sym["preset_hold"], 1)
+    cmd("dr_kit 0")
+    call("prefs_apply")
+    cmd("dr_kit 1")
+    call("prefs_apply")
+    paused_after_sync = rd_u32(sym["paused"])
+    kitput(2, kit_bytes)
+    paused_after_put = rd_u32(sym["paused"])
+    # Release preset_hold as main loop does, then verify normal switch & upload resume DSP cleanly
+    wr_u32(sym["preset_hold"], 0)
+    call("audio_dsp_pause", 0)
+    cmd("dr_kit 1")
+    call("prefs_apply")
+    paused_normal_sync = rd_u32(sym["paused"])
+    kitput(2, kit_bytes)
+    paused_normal_put = rd_u32(sym["paused"])
+    cmd("kitdel 2")
+    cmd("dr_kit 1")
+    call("prefs_apply")
+    check("preset_hold preserves DSP pause across kit sync/upload; normal switch/upload resumes DSP",
+          paused_after_sync == 1 and paused_after_put == 1
+          and paused_normal_sync == 0 and paused_normal_put == 0,
+          f"hold=({paused_after_sync},{paused_after_put}) normal=({paused_normal_sync},{paused_normal_put})")
+
+    # 5. P1 Regression: strict numeric validation rejects malformed/overflow/trailing destructive kit commands
+    flash_before = bytes(flash)
+    c_valid = zlib.crc32(kit_bytes) & 0xFFFFFFFF
+    n_valid = len(kit_bytes)
+    bad_cmds = [
+        "kitdel 1.5",
+        "kitdel 4294967297",       # wraps to 1 without overflow check
+        "kitdel 4294967298",       # wraps to 2 without overflow check
+        "kitdel 1 extra",
+        "kitdel 1abc",
+        "kitdel",
+        "kitdel 0",
+        "kitdel 17",
+        f"kitput 4294967297 {n_valid} {c_valid}",  # slot wraps to 1
+        f"kitput 1 4294967296 {c_valid}",          # len overflow
+        f"kitput 1 {n_valid} 4294967296",          # crc overflow
+        f"kitput 1.5 {n_valid} {c_valid}",
+        f"kitput 1 {n_valid} {c_valid} extra",
+        f"kitput 1 {n_valid}",
+        "kitput",
+    ]
+    bad_replies = [cmd(line) for line in bad_cmds]
+    up_active = rd_u32(sym["up"])
+    check("malformed/overflow/trailing kitdel and kitput rejected without touching flash, state, or upload",
+          all(r.startswith("err kit") for r in bad_replies)
+          and bytes(flash) == flash_before and up_active == 0
+          and rd_u32(sym["dr_kit_cur"]) == 1 and rd_u32(sym["DR"] + DR_KIT_OFF) == sym["dr_kit"],
+          f"replies={bad_replies} flash_same={bytes(flash) == flash_before} up={up_active}")
+
+    # 6. Regression: pooldrop slots (Manager restore) must preserve uploaded POOL_KIT kits
     r_drop = cmd("pooldrop slots")
     call("pool_scan")
     r_list_after_drop = cmd("kitlist")
@@ -289,7 +411,7 @@ def main():
           and nf_after_drop == 0 and 0.05 < peak_after_drop < 1.05,
           f"{r_drop!r} {r_list_after_drop!r} name={reloaded_name!r} peak={peak_after_drop:.3f}")
 
-    # 4. Regression: selecting an empty kit slot must NOT repeatedly bump kit_gen or cut off audio
+    # 7. Regression: selecting an empty kit slot must NOT repeatedly bump kit_gen or cut off audio
     cmd("dr_kit 0")
     call("prefs_apply")
     check("dr_kit 0 switches DR.kit back to NULL (Synth)",
@@ -312,43 +434,57 @@ def main():
           empty_nf == 0 and all(g == gen0 for g in empty_gens) and all(p > 0.05 for p in empty_peaks),
           f"gen0={gen0} gens={empty_gens} peaks={[round(x, 3) for x in empty_peaks]} nf={empty_nf}")
 
-    # 5. Regression: corrupted kit in flash falls back once (no repeated flash reads/pauses/resets), recovers on kitput
+    # 8. P2 Regression: PCM-only bit-flip in stored flash kit caught by pool_verify() BEFORE DSP pause
     r2 = kitput(2, kit_bytes)
-    check("kitput slot 2 succeeds before corruption test", r2 == f"ok kitput 2 {pct_name}", r2)
-    # Find slot 2 in flash via pool_get(POOL_KIT=8, 1) and corrupt its voice table gain to -1.0 (OSKT header stays valid)
+    check("kitput slot 2 succeeds before PCM corruption test", r2 == f"ok kitput 2 {pct_name}", r2)
     pitem = call("pool_get", 8, 1)
     pfile = call("pool_file", pitem)
-    flash[pfile + 64 + 8:pfile + 64 + 12] = struct.pack("<f", -1.0)
+    flash[pfile + 145] ^= 0x80  # flip 1 bit inside PCM payload (header & voice table remain 100% valid!)
+    call("pool_scan")
+    call("dr_kits_scan")
     cmd("dr_kit 0")
     call("prefs_apply")
     call("drums_cmd", sym["DR"], 1)
-    run_audio(1)  # kick starts ringing on Synth
+    run_audio(1)
 
     counters["flash_read"] = 0
     counters["dsp_pause"] = 0
-    cmd("dr_kit 2")  # corrupted slot 2
-    call("prefs_apply")  # single failed attempt (caught by drums_kit_check before DSP pause)
-    fr_after_first = counters["flash_read"]
-    dp_after_first = counters["dsp_pause"]
-    gen_corrupt = rd_u32(sym["DR"] + DR_GEN_OFF)
-    corrupt_peaks = []
-    corrupt_gens = []
-    corrupt_nf = 0
+    cmd("dr_kit 2")  # PCM-corrupted slot 2
+    call("prefs_apply")
+    fr_pcm = counters["flash_read"]
+    dp_pcm = counters["dsp_pause"]
+    gen_pcm = rd_u32(sym["DR"] + DR_GEN_OFF)
+    pcm_peaks, pcm_gens, pcm_nf = [], [], 0
     for _ in range(6):
         call("prefs_apply")
         p, n = run_audio(1)
-        corrupt_peaks.append(p)
-        corrupt_gens.append(rd_u32(sym["DR"] + DR_GEN_OFF))
-        corrupt_nf += n
-    check("corrupt kit selection avoids repeated flash reads, DSP pauses, and audio cutoff",
-          fr_after_first > 0 and counters["flash_read"] == fr_after_first
-          and dp_after_first == 0 and counters["dsp_pause"] == 0
-          and corrupt_nf == 0 and all(g == gen_corrupt for g in corrupt_gens)
-          and all(p > 0.05 for p in corrupt_peaks),
-          f"fr={fr_after_first}->{counters['flash_read']} dp={counters['dsp_pause']} "
-          f"gens={corrupt_gens} peaks={[round(x, 3) for x in corrupt_peaks]}")
+        pcm_peaks.append(p)
+        pcm_gens.append(rd_u32(sym["DR"] + DR_GEN_OFF))
+        pcm_nf += n
+    check("PCM-only flash corruption detected by pool_verify() before DSP pause with stable Synth fallback",
+          rd_u32(sym["DR"] + DR_KIT_OFF) == 0 and rd_u32(sym["dr_kit_cur"]) == 0
+          and fr_pcm > 0 and counters["flash_read"] == fr_pcm
+          and dp_pcm == 0 and counters["dsp_pause"] == 0
+          and pcm_nf == 0 and all(g == gen_pcm for g in pcm_gens)
+          and all(p > 0.05 for p in pcm_peaks),
+          f"cur={rd_u32(sym['dr_kit_cur'])} fr={fr_pcm}->{counters['flash_read']} dp={counters['dsp_pause']} "
+          f"gens={pcm_gens} peaks={[round(x, 3) for x in pcm_peaks]}")
 
-    # Recover slot 2 by uploading a valid kit into it
+    # 9. Structurally-corrupted metadata in flash also falls back once without repeated reads/pauses, recovers on kitput
+    flash[pfile + 64 + 8:pfile + 64 + 12] = struct.pack("<f", -1.0)
+    cmd("dr_kit 0")
+    call("prefs_apply")
+    counters["flash_read"] = 0
+    counters["dsp_pause"] = 0
+    cmd("dr_kit 2")
+    call("prefs_apply")
+    fr_meta = counters["flash_read"]
+    call("prefs_apply")
+    check("metadata-corrupted flash kit falls back once without repeated reads or DSP pauses",
+          rd_u32(sym["dr_kit_cur"]) == 0 and fr_meta > 0 and counters["flash_read"] == fr_meta
+          and counters["dsp_pause"] == 0,
+          f"cur={rd_u32(sym['dr_kit_cur'])} fr={fr_meta}->{counters['flash_read']} dp={counters['dsp_pause']}")
+
     r2_rec = kitput(2, kit_bytes)
     call("drums_cmd", sym["DR"], 1)
     peak_rec, nf_rec = run_audio(16)
@@ -357,7 +493,7 @@ def main():
           and rd_u32(sym["dr_kit_cur"]) == 2 and nf_rec == 0 and 0.05 < peak_rec < 1.05,
           f"{r2_rec!r} cur={rd_u32(sym['dr_kit_cur'])} peak={peak_rec:.3f} nf={nf_rec}")
 
-    # 6. Error rejections leave currently playing kit undisturbed
+    # 10. Error rejections leave currently playing kit undisturbed
     bad_magic = b"NOPE" + kit_bytes[4:]
     errs = [
         kitput(3, kit_bytes, crc=1),
@@ -371,11 +507,11 @@ def main():
           and rd_u32(sym["DR"] + DR_KIT_OFF) == sym["dr_kit"] and rd_u32(sym["dr_kit_cur"]) == 2,
           str(errs))
 
-    # 7. Delete slots 2 and 1 cleanly
-    r_del2 = cmd("kitdel 2")
-    r_del1 = cmd("kitdel 1")
+    # 11. Delete slots 2 and 1 cleanly (including valid trailing spaces)
+    r_del2 = cmd("kitdel 2  ")
+    r_del1 = cmd("kitdel  1 ")
     r_list2 = cmd("kitlist")
-    check("kitdel removes kits, falls back to Synth, updates UI labels",
+    check("kitdel removes kits (with valid whitespace), falls back to Synth, updates UI labels",
           r_del2 == "ok kitdel 2" and r_del1 == "ok kitdel 1"
           and "1=" not in r_list2 and "2=" not in r_list2
           and rd_u32(sym["DR"] + DR_KIT_OFF) == 0 and rd_f32(sym["s_dr_kit"]) == 0.0
