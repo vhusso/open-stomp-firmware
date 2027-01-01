@@ -179,6 +179,69 @@ void taps1(const Layer &ly, int C, uint32_t p_c, float x, float * __restrict__ z
     }
 }
 
+/* Even-channel dot product for the 2-, 4- and 8-channel paths (exact left-to-right order). */
+#if defined(__GNUC__) && !defined(__clang__)
+[[gnu::always_inline]]
+#endif
+inline float dot_c(float a, const float * __restrict__ w, const float * __restrict__ x, int C)
+{
+    for (int i = 0; i < C; i += 2) {
+        a += w[i] * x[i];
+        a += w[i + 1] * x[i + 1];
+    }
+    return a;
+}
+
+/* Four consecutive frames share each tap's weights across two output channels
+ * (C is 2, 4 or 8). Each accumulator visits bias+mix, taps and channels in the
+ * same order as taps1. */
+#if defined(__GNUC__) && !defined(__clang__)
+[[gnu::noinline, gnu::optimize("O2")]]
+#endif
+void taps4(const Layer &ly, int C, uint32_t p_c, const float * __restrict__ in, float * __restrict__ z)
+{
+    const float * __restrict__ cb = ly.conv_b;
+    const float * __restrict__ mw = ly.mix_w;
+    const float * __restrict__ ring = ly.ring;
+    const uint32_t uC = (uint32_t)C, size_c = ly.size_c, d_c = ly.d_c, cc = uC * uC;
+    const uint32_t p0 = wrapped_c(ly, p_c, (uint32_t)(ly.k - 1) * d_c);
+    const float x0 = in[0], x1 = in[1], x2 = in[2], x3 = in[3];
+    for (int o = 0; o < C; o += 2) {
+        float a0 = cb[o] + mw[o] * x0,         b0 = cb[o] + mw[o] * x1,
+              c0 = cb[o] + mw[o] * x2,         d0 = cb[o] + mw[o] * x3;
+        float a1 = cb[o + 1] + mw[o + 1] * x0, b1 = cb[o + 1] + mw[o + 1] * x1,
+              c1 = cb[o + 1] + mw[o + 1] * x2, d1 = cb[o + 1] + mw[o + 1] * x3;
+        const float * __restrict__ w0 = ly.conv_w + (uint32_t)o * uC;
+        uint32_t p = p0;
+        for (int j = 0; j < ly.k; j++, w0 += cc) {
+            const float * __restrict__ w1 = w0 + uC;
+            const float * __restrict__ h0 = ring + p;
+            const float * __restrict__ h1, * __restrict__ h2, * __restrict__ h3;
+            if (__builtin_expect(p + 3u * uC < size_c, 1)) {
+                h1 = h0 + uC; h2 = h1 + uC; h3 = h2 + uC;
+            } else {
+                uint32_t q = p + uC; if (q >= size_c) q -= size_c; h1 = ring + q;
+                q += uC; if (q >= size_c) q -= size_c; h2 = ring + q;
+                q += uC; if (q >= size_c) q -= size_c; h3 = ring + q;
+            }
+            for (int i = 0; i < C; i++) {
+                const float v0 = w0[i], v1 = w1[i];
+                { const float h = h0[i]; a0 += v0 * h; a1 += v1 * h; }
+                { const float h = h1[i]; b0 += v0 * h; b1 += v1 * h; }
+                { const float h = h2[i]; c0 += v0 * h; c1 += v1 * h; }
+                { const float h = h3[i]; d0 += v0 * h; d1 += v1 * h; }
+            }
+            p += d_c;
+            if (p >= size_c) p -= size_c;
+        }
+        float * __restrict__ zp = z + o;
+        zp[0] = a0; zp[1] = a1; zp += uC;
+        zp[0] = b0; zp[1] = b1; zp += uC;
+        zp[0] = c0; zp[1] = c1; zp += uC;
+        zp[0] = d0; zp[1] = d1;
+    }
+}
+
 template <int C>
 void run_block(Eng &e, const float *in, float *out, int n)
 {
@@ -400,7 +463,7 @@ void run_block(Eng &e, const float *in, float *out, int n)
 }
 
 #if defined(__GNUC__) && !defined(__clang__)
-[[gnu::noinline, gnu::optimize("Os")]]
+[[gnu::noinline, gnu::optimize("O2")]]
 #endif
 void run_cold(Eng &e, int C, const float *in, float *out, int n)
 {
@@ -428,39 +491,52 @@ void run_cold(Eng &e, int C, const float *in, float *out, int n)
                 left -= chunk; src += chunk; dst = ly.ring; chunk = left;
             }
             uint32_t p_c = wp_c;
-            for (int s = 0; s < b; s++) {
+            int s = 0;
+            for (; s + 4 <= b; s += 4) {
+                taps4(ly, C, p_c, in + s, Z + s * C);
+                p_c += 4u * (uint32_t)C;
+                if (p_c >= size_c) p_c -= size_c;
+            }
+            for (; s < b; s++) {
                 taps1(ly, C, p_c, in[s], Z + s * C);
                 p_c += (uint32_t)C;
                 if (p_c >= size_c) p_c -= size_c;
             }
             ly.wp_c = p_c;
             const float slope = ly.slope;
-            for (int s2 = 0; s2 < b; s2++) {
-                float act[MAX_C];
-                for (int c = 0; c < C; c++) {
-                    float v = Z[s2 * C + c];
-                    v = v > 0.0f ? v : slope * v;
-                    act[c] = v;
-                    HS[s2 * C + c] += v;
-                }
-                for (int o = 0; o < C; o++) {
-                    float acc = A[s2 * C + o] + ly.l1_b[o];
-                    for (int i = 0; i < C; i++) acc += ly.l1_w[o * C + i] * act[i];
-                    A[s2 * C + o] = acc;
+            for (uint32_t i = 0; i < nc; i++) {
+                float v = Z[i];
+                v = v > 0.0f ? v : slope * v;
+                Z[i] = v;
+                HS[i] += v;
+            }
+            if (l + 1 < m.L) {
+                const float * __restrict__ l1w = ly.l1_w;
+                const float * __restrict__ l1b = ly.l1_b;
+                for (int s2 = 0; s2 < b; s2++) {
+                    const float * __restrict__ act = Z + s2 * C;
+                    float * __restrict__ ap = A + s2 * C;
+                    for (int o = 0; o < C; o++)
+                        ap[o] = dot_c(ap[o] + l1b[o], l1w + o * C, act, C);
                 }
             }
         }
+        const uint32_t hmask = m.hmask;
+        const int hk = m.head_k;
+        const float hb = m.head_b, hscale = m.head_scale;
         for (int s = 0; s < b; s++) {
             const uint32_t ts = t + (uint32_t)s;
-            float *hcur = m.hring + (ts & m.hmask) * C;
-            for (int c = 0; c < C; c++) hcur[c] = HS[s * C + c];
-            float y = m.head_b;
-            const float *hw = m.head_w;
-            for (int j = 0; j < m.head_k; j++, hw += C) {
-                const float *h = m.hring + ((ts - (uint32_t)(m.head_k - 1 - j)) & m.hmask) * C;
-                for (int i = 0; i < C; i++) y += hw[i] * h[i];
+            float * __restrict__ hcur = m.hring + (ts & hmask) * C;
+            const float * __restrict__ hsp = HS + s * C;
+            for (int c = 0; c < C; c++) hcur[c] = hsp[c];
+            float y = hb;
+            const float * __restrict__ hw = m.head_w;
+            uint32_t idx = (ts - (uint32_t)(hk - 1)) & hmask;
+            for (int j = 0; j < hk; j++, hw += C) {
+                y = dot_c(y, hw, m.hring + idx * C, C);
+                idx = (idx + 1u) & hmask;
             }
-            out[s] = m.head_scale * y;
+            out[s] = hscale * y;
         }
         m.t = t + (uint32_t)b;
         in += b; out += b; n -= b;

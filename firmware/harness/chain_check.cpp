@@ -13,6 +13,7 @@
  *     IR and settings; both Amps and both Cabs in one chain, and in the Split's rows, run (no NaN)
  *   - build 163 (#98): Learn Normalize's measurement (no model: 0 dB; pauses left out; before the Output; the second Amp the
  *     same); the Amp's output gain past +12 dB */
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -590,6 +591,115 @@ int main()
         /* a small model (nam_a2.cpp's format): C 2, two layers (k 3, d 1 and 2), a 1-tap head */
         auto put32 = [](std::vector<uint8_t> &b, uint32_t v) { for (int i = 0; i < 4; i++) b.push_back((uint8_t)(v >> 8 * i)); };
         auto putf = [&](std::vector<uint8_t> &b, float f) { uint32_t v; memcpy(&v, &f, 4); put32(b, v); };
+        /* #114: 4-frame batched C=2/4/8 matches scalar evaluation across both engines,
+         * ring wraps, in-place buffers and irregular block sizes (including tails and > MAXB calls). */
+        unsigned rc = 9001;
+        for (int cw : {2, 4, 8}) {
+            const int L = 4, K = 3, HK = 7, N = 513;
+            const uint32_t ds[L] = {1, 3, 8, 17};
+            const float sl[L] = {0.1f, -0.1f, 1.1f, 0.0f};
+            std::vector<uint8_t> b = {'O', 'S', 'N', 'M'};
+            put32(b, 1); put32(b, (uint32_t)cw); put32(b, L); put32(b, HK); putf(b, 0.85f); putf(b, 48000.0f);
+            b.resize(60);
+            for (int l = 0; l < L; l++) { put32(b, K); put32(b, ds[l]); putf(b, sl[l]); }
+            int nw = cw + L * (K * cw * cw + cw + cw + cw * cw + cw) + HK * cw + 1;
+            std::vector<float> wt(nw);
+            for (int j = 0; j < nw; j++) {
+                rc = rc * 1664525u + 1013904223u;
+                wt[j] = ((float)(rc >> 9) / 4194304.0f - 1.0f) * 0.25f;
+                putf(b, wt[j]);
+            }
+            /* independent scalar reference matching nam_a2's per-sample accumulation order */
+            auto scalar_ref = [&](const std::vector<float> &x) {
+                std::vector<std::vector<float>> ring(L);
+                for (int l = 0; l < L; l++) ring[l].assign(((K - 1) * ds[l] + 32) * (size_t)cw, 0.0f);
+                std::vector<uint32_t> wp(L, 0);
+                uint32_t hmask = 7; /* pow2_at_least(HK) - 1 */
+                std::vector<float> hring((hmask + 1) * (size_t)cw, 0.0f), y(x.size());
+                uint32_t t = 0;
+                auto step = [&](float xs) {
+                    std::vector<float> a(cw), hs(cw, 0.0f), z(cw), act(cw);
+                    size_t w = 0;
+                    for (int c = 0; c < cw; c++) a[c] = wt[w++] * xs;
+                    for (int l = 0; l < L; l++) {
+                        uint32_t sc = (uint32_t)ring[l].size(), dc = ds[l] * (uint32_t)cw;
+                        for (int c = 0; c < cw; c++) ring[l][wp[l] + (uint32_t)c] = a[c];
+                        const float *cw_ = &wt[w]; w += (size_t)K * cw * cw;
+                        const float *cb_ = &wt[w]; w += (size_t)cw;
+                        const float *mw_ = &wt[w]; w += (size_t)cw;
+                        const float *l1w = &wt[w]; w += (size_t)cw * cw;
+                        const float *l1b = &wt[w]; w += (size_t)cw;
+                        for (int o = 0; o < cw; o++) z[o] = cb_[o] + mw_[o] * xs;
+                        uint32_t back = (uint32_t)(K - 1) * dc;
+                        uint32_t ic = wp[l] >= back ? wp[l] - back : wp[l] + sc - back;
+                        for (int j = 0; j < K; j++, cw_ += cw * cw) {
+                            for (int o = 0; o < cw; o++) {
+                                float acc = z[o];
+                                for (int i = 0; i < cw; i++) acc += cw_[o * cw + i] * ring[l][ic + (uint32_t)i];
+                                z[o] = acc;
+                            }
+                            ic += dc; if (ic >= sc) ic -= sc;
+                        }
+                        wp[l] += (uint32_t)cw; if (wp[l] >= sc) wp[l] -= sc;
+                        for (int c = 0; c < cw; c++) {
+                            float v = z[c] > 0.0f ? z[c] : sl[l] * z[c];
+                            act[c] = v; hs[c] += v;
+                        }
+                        for (int o = 0; o < cw; o++) {
+                            float acc = a[o] + l1b[o];
+                            for (int i = 0; i < cw; i++) acc += l1w[o * cw + i] * act[i];
+                            a[o] = acc;
+                        }
+                    }
+                    float *hcur = &hring[(t & hmask) * (uint32_t)cw];
+                    for (int c = 0; c < cw; c++) hcur[c] = hs[c];
+                    const float *hw = &wt[w]; w += (size_t)HK * cw;
+                    float acc = wt[w];
+                    for (int j = 0; j < HK; j++, hw += cw) {
+                        const float *h = &hring[((t - (uint32_t)(HK - 1 - j)) & hmask) * (uint32_t)cw];
+                        for (int i = 0; i < cw; i++) acc += hw[i] * h[i];
+                    }
+                    t++;
+                    return 0.85f * acc;
+                };
+                uint32_t rf = 1 + (K - 1) * (ds[0] + ds[1] + ds[2] + ds[3]) + (HK - 1);
+                for (uint32_t i = 0; i < rf; i++) (void)step(0.0f);
+                for (size_t i = 0; i < x.size(); i++) y[i] = step(x[i]);
+                return y;
+            };
+            std::vector<float> sig(in.begin(), in.begin() + N), ref = scalar_ref(sig);
+            bool ok = true;
+            float lo = ref[0], hi = ref[0];
+            for (float v : ref) { if (!std::isfinite(v)) ok = false; lo = std::fmin(lo, v); hi = std::fmax(hi, v); }
+            if (lo == hi) ok = false;
+            const int sizes[] = {1, 7, 31, 32, 33, 64};
+            auto match = [](const std::vector<float> &a, const std::vector<float> &b) {
+#if defined(__clang__)
+                /* Clang defaults to -ffp-contract=on; GCC -std=c++17 is bit-exact. */
+                for (size_t i = 0; i < a.size(); i++)
+                    if (std::fabs((double)a[i] - b[i]) > 1e-6) return false;
+                return true;
+#else
+                return memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0;
+#endif
+            };
+            for (int e = 0; e < 2; e++) {
+                if (nam_load_at(e, b.data(), b.size())) { ok = false; continue; }
+                std::vector<float> out32(N);
+                for (int i = 0; i < N; i += 32)
+                    nam_process_at(e, &sig[i], &out32[i], std::min(32, N - i));
+                if (!match(out32, ref)) ok = false;
+                nam_reset_at(e);
+                std::vector<float> inpl = sig;
+                for (int i = 0, k = 0; i < N; k++) {
+                    int n = std::min(sizes[k % 6], N - i);
+                    nam_process_at(e, &inpl[i], &inpl[i], n);
+                    i += n;
+                }
+                if (!match(inpl, ref)) ok = false;
+            }
+            check("#114: batched C=2/4/8 matches scalar reference (both engines, wrap, in-place, irregular)", ok, cw);
+        }
         std::vector<uint8_t> nm = {'O', 'S', 'N', 'M'};
         const int C = 2, L = 2, K = 3, HK = 1;
         put32(nm, 1); put32(nm, C); put32(nm, L); put32(nm, HK); putf(nm, 1.0f); putf(nm, 48000.0f);
