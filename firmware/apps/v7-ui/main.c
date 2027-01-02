@@ -851,40 +851,23 @@ static void proc(const float *in, float *out_l, float *out_r, int n)
         p.od_type = od_type; p.level = level * cc_vol * exp_vol; p.tap = rec_tap;
         p.out_stereo = two ? 1.0f : 0.0f; p.out_r = two ? out_r : 0; p.tap_r = two ? rec_tap_r : 0;
         p.tails = (uint8_t)(s_tails + 0.5f); p.vol_db = p_vol; p.meter = mo ? mtr_pk : 0;
-        if (od_type >= (float)OSFX_NUM_BASE) for (int j = 0; j < OSFX_MAX_KNOBS; j++) p.mk[0][j] = mk[0][j];
-        if (mod_type >= (float)OSFX_NUM_BASE) for (int j = 0; j < OSFX_MAX_KNOBS; j++) p.mk[1][j] = mk[1][j];
-        if (delay_type >= (float)OSFX_NUM_BASE) for (int j = 0; j < OSFX_MAX_KNOBS; j++) p.mk[2][j] = mk[2][j];
-        if (rev_type >= (float)OSFX_NUM_BASE) for (int j = 0; j < OSFX_MAX_KNOBS; j++) p.mk[3][j] = mk[3][j];
+        for (int b = 0; b < 4; b++)                        /* v77: installed modules' knobs (a module fading out after a
+                                                              type change still reads its own, live) */
+            for (int j = 0; j < OSFX_MAX_KNOBS; j++) p.mk[b][j] = mk[b][j];
         if (preset_cut) { p.cut = 1; preset_cut = 0; }     /* v59e: the first block after a preset change */
         else p.cut = 0;
         int cn = chain_len;                                /* v58: the chain as a list (fixed: the eight) */
         p.chain_n = (int8_t)(cn ? cn : -1);
         for (int k = 0; k < cn; k++) p.chain[k] = chain_list[k];
-        if (p.cut) {                                       /* cut_off() inspects all extra instances once per switch */
-            for (int b = 0; b < NINST; b++) { p.row[b] = (int8_t)(chain_row[b] + 0.5f); p.st_mono[b] = (int8_t)(st_mono[b] > 0.5f); }
-            for (int i = 0; i < DSP_NX; i++) {
-                p.x[i].on = x_on[i]; p.x[i].type = x_type[i];
-                for (int j = 0; j < DSP_XK; j++) p.x[i].k[j] = xk[i][j];
-            }
-            p.x[DSP_AMP2].k[1] += amp2_norm_db;            /* build 139: the second Amp's level match and engine */
-            p.x[DSP_AMP2].k[2] = amp2_light_run;
-        } else {
-            for (int k = 0; k < cn; k++) {
-                int b = p.chain[k];
-                if ((unsigned)b >= (unsigned)NINST) continue;
-                p.row[b] = (int8_t)(chain_row[b] + 0.5f);
-                p.st_mono[b] = (int8_t)(st_mono[b] > 0.5f);
-                if (b >= DSP_X0) {
-                    int i = b - DSP_X0;
-                    p.x[i].on = x_on[i]; p.x[i].type = x_type[i];
-                    for (int j = 0; j < DSP_XK; j++) p.x[i].k[j] = xk[i][j];
-                    if (i == DSP_AMP2) {
-                        p.x[DSP_AMP2].k[1] += amp2_norm_db;
-                        p.x[DSP_AMP2].k[2] = amp2_light_run;
-                    }
-                }
-            }
+        /* every instance, not only chain_list's: during a reorder duck the DSP still runs its old chain, and cut_off()
+         * reads them all */
+        for (int b = 0; b < NINST; b++) { p.row[b] = (int8_t)(chain_row[b] + 0.5f); p.st_mono[b] = (int8_t)(st_mono[b] > 0.5f); }
+        for (int i = 0; i < DSP_NX; i++) {
+            p.x[i].on = x_on[i]; p.x[i].type = x_type[i];
+            for (int j = 0; j < DSP_XK; j++) p.x[i].k[j] = xk[i][j];
         }
+        p.x[DSP_AMP2].k[1] += amp2_norm_db;                /* build 139: the second Amp's level match and engine */
+        p.x[DSP_AMP2].k[2] = amp2_light_run;
         int t = (int)(od_type + 0.5f);
         if (t < 0 || t >= OD_TYPES) t = 0;
         for (int k = 0; k < 4; k++) p.od_k[k] = od_k[t][k];
