@@ -9,9 +9,37 @@
 static uint32_t rng = 12345;
 static float rnd() { rng = rng * 1664525u + 1013904223u; return (float)((rng >> 8) & 0xFFFF) / 32768.0f - 1.0f; }
 
+static bool check_first_load()
+{
+    float in[IR_BLOCK] = {1.0f}, out[IR_BLOCK] = {};
+    for (int e = 0; e < IR_ENGINES; e++) {
+        ir_reset_at(e);                                    // safe before the Cab has any buffers
+        ir_process_at(e, in, out, IR_BLOCK);
+        if (ir_used_at(e) || memcmp(in, out, sizeof in)) return false;
+        ir_set_len_at(e, IR_BLOCK);
+        uint8_t blob[16 + 64 * sizeof(float)] = {'O', 'S', 'I', 'R', 1, 0, 0, 0, 64};
+        float rate = 48000.0f, gain = e ? -0.5f : 0.5f;
+        memcpy(blob + 12, &rate, sizeof rate);
+        memcpy(blob + 16, &gain, sizeof gain);
+        if (ir_load_at(e, blob, sizeof blob) || ir_used_at(e) != IR_BLOCK) return false;
+    }
+    // Both filters are live. Loading the second must leave the first one's coefficients intact.
+    for (int e = 0; e < IR_ENGINES; e++) {
+        ir_process_at(e, in, out, IR_BLOCK);
+        if (!(fabsf(out[0] - (e ? -0.5f : 0.5f)) < 1e-6f)) return false;
+        ir_unload_at(e);
+        ir_reset_at(e);
+        ir_set_len_at(e, 0);
+    }
+    return true;
+}
+
 int main()
 {
     int fails = 0;
+    bool first = check_first_load();
+    printf("%s reset before first load and independent Cab buffers\n", first ? "PASS" : "FAIL");
+    fails += !first;
     const int lens[] = {1, 31, 32, 33, 100, 1000, 2048, 4095, 4096};
     for (int n : lens) {
         std::vector<float> h(n);
