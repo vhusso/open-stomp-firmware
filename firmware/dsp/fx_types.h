@@ -74,7 +74,10 @@ struct DL {
     {
         int ki = (int)k;
         float f = k - (float)ki;
-        return tap(ki) + (tap(ki + 1) - tap(ki)) * f;
+        int j1 = i - ki; if (j1 < 0) j1 += n;
+        int j2 = j1 ? j1 - 1 : n - 1;
+        float a = b[j1];
+        return a + (b[j2] - a) * f;
     }
 };
 /* Schroeder allpass on a DL (g: feedback gain) */
@@ -496,7 +499,7 @@ using Delay = DelayT<>;
 enum { REV_ROOM, REV_HALL, REV_PLATE, REV_SPRING, REV_SHIMMER, REV_TYPES };
 constexpr int REV_K = 4;
 constexpr float S48 = 48000.0f / 29761.0f;                    /* Dattorro's lengths are for 29.761 kHz */
-inline int sc(int n) { return (int)((float)n * S48 + 0.5f); }
+constexpr int sc(int n) { return (int)((float)n * S48 + 0.5f); }
 
 struct Room {                                               /* the v13 Freeverb, wet only */
     static constexpr int NC = 8, NA = 4, SPREAD = 23;      /* (the right: Freeverb's stereo spread) */
@@ -511,35 +514,72 @@ struct Room {                                               /* the v13 Freeverb,
         for (int i = 0; i < NA; i++) a2[i].init(m, al[i] + SPREAD);
         fb = 0.84f; damp = 0.2f; hp.init(150.0f, fs);
     }
-    /* decay, tone; ST: the right side too (outr): the combs summed with alternating signs, through its own all-passes */
-    template <bool ST = false> void run(const float *in, float *out, int n, const float *k, float kc, float *outr = nullptr)
+    static inline void run_ap(DL *apv, float *buf, int n)
+    {
+        for (int j = 0; j < NA; j++) {
+            float *ab = apv[j].b;
+            int an = apv[j].n, ai = apv[j].i;
+            for (int i = 0; i < n; i++) {
+                float bo = ab[ai], acc = buf[i];
+                ab[ai] = acc + bo * 0.5f;
+                if (++ai >= an) ai = 0;
+                buf[i] = bo - acc;
+            }
+            apv[j].i = ai;
+        }
+        for (int i = 0; i < n; i++) buf[i] *= 3.0f;
+    }
+    /* decay, tone; outr != nullptr: stereo right side (combs summed with alternating signs, own all-passes) */
+    void run(const float *in, float *out, int n, const float *k, float kc, float *outr = nullptr)
     {
         fb += (0.70f + 0.28f * clampf(k[0], 0.0f, 1.0f) - fb) * kc;
         damp += ((1.0f - clampf(k[1], 0.0f, 1.0f)) * 0.45f - damp) * kc;
-        float d1 = 1.0f - damp;
-        for (int i = 0; i < n; i++) {
-            float x = hp.tick(in[i]) * 0.015f, acc = 0, accr = 0;
+        const float fb_ = fb, dm_ = damp, d1 = 1.0f - dm_;
+        for (int off = 0; off < n; off += 64) {
+            int m = n - off > 64 ? 64 : n - off;
+            float xbuf[64];
+            float *ol = out + off, *or_ = outr ? outr + off : nullptr;
+            for (int i = 0; i < m; i++) {
+                xbuf[i] = hp.tick(in[off + i]) * 0.015f;
+                ol[i] = 0.0f;
+            }
+            if (or_) for (int i = 0; i < m; i++) or_[i] = 0.0f;
             for (int j = 0; j < NC; j++) {
-                float o = c[j].out();
-                store[j] = o * d1 + store[j] * damp;
-                c[j].in(x + store[j] * fb);
-                acc += o;
-                if (ST) accr += j & 1 ? -o : o;
-            }
-            for (int j = 0; j < NA; j++) {
-                float bo = a[j].out();
-                a[j].in(acc + bo * 0.5f);
-                acc = bo - acc;
-            }
-            out[i] = acc * 3.0f;
-            if (ST) {
-                for (int j = 0; j < NA; j++) {
-                    float bo = a2[j].out();
-                    a2[j].in(accr + bo * 0.5f);
-                    accr = bo - accr;
+                float *cb = c[j].b;
+                int cn = c[j].n, ci = c[j].i;
+                float st = store[j];
+                if (!or_) {
+                    for (int i = 0; i < m; i++) {
+                        float o = cb[ci];
+                        st = o * d1 + st * dm_;
+                        cb[ci] = xbuf[i] + st * fb_;
+                        if (++ci >= cn) ci = 0;
+                        ol[i] += o;
+                    }
+                } else if (j & 1) {
+                    for (int i = 0; i < m; i++) {
+                        float o = cb[ci];
+                        st = o * d1 + st * dm_;
+                        cb[ci] = xbuf[i] + st * fb_;
+                        if (++ci >= cn) ci = 0;
+                        ol[i] += o;
+                        or_[i] += -o;
+                    }
+                } else {
+                    for (int i = 0; i < m; i++) {
+                        float o = cb[ci];
+                        st = o * d1 + st * dm_;
+                        cb[ci] = xbuf[i] + st * fb_;
+                        if (++ci >= cn) ci = 0;
+                        ol[i] += o;
+                        or_[i] += o;
+                    }
                 }
-                outr[i] = accr * 3.0f;
+                c[j].i = ci;
+                store[j] = st;
             }
+            run_ap(a, ol, m);
+            if (or_) run_ap(a2, or_, m);
         }
     }
 };
@@ -547,7 +587,7 @@ struct Room {                                               /* the v13 Freeverb,
 struct Hall {                                               /* 8-line FDN: diffusers, Hadamard feedback, damping */
     static constexpr int N = 8, MODX = 24;
     DL pre, df[4], l[N];
-    float lpz[N] = {0}, g[N] = {0}, rt = -1, c_damp = 0.3f, fs = 48000.0f;
+    float lpz[N] = {0}, g[N] = {0}, rt = -1, rt_made = -1, c_damp = 0.3f, fs = 48000.0f;
     Lfo m1, m2;
     int len[N] = {0};
     void init(float *&m, float f)
@@ -556,58 +596,80 @@ struct Hall {                                               /* 8-line FDN: diffu
         fs = f;
         pre.init(m, 4800);
         for (int i = 0; i < 4; i++) df[i].init(m, D[i]);
-        for (int i = 0; i < N; i++) { l[i].init(m, L[i] + MODX); len[i] = L[i]; lpz[i] = 0; }
-        rt = -1; m1 = Lfo(); m2 = Lfo(); m2.ph = 0.37f;
+        for (int i = 0; i < N; i++) { l[i].init(m, L[i] + (i == 0 || i == 5 ? MODX : 0)); len[i] = L[i]; lpz[i] = 0; }
+        rt = -1; rt_made = -1; m1 = Lfo(); m2 = Lfo(); m2.ph = 0.37f;
     }
-    /* decay, pre-delay ms, tone; ST: the right side too (outr: the lines in another orthogonal mix) */
-    template <bool ST = false> void run(const float *in, float *out, int n, const float *k, float kc, float *outr = nullptr)
+    /* decay, pre-delay ms, tone; outr != nullptr: stereo right side (another orthogonal mix) */
+    void run(const float *in, float *out, int n, const float *k, float kc, float *outr = nullptr)
     {
         float t60 = 0.8f * osm::pow10(clampf(k[0], 0.0f, 1.0f));               /* 0.8 .. 8 s */
         if (rt < 0) rt = t60;
         rt += (t60 - rt) * kc;
-        for (int i = 0; i < N; i++) g[i] = osm::exp2(-3.0f * 3.321928f * (float)len[i] / (rt * fs));   /* 10^(-3 L / (T fs)) */
+        if (rt != rt_made) {
+            rt_made = rt;
+            float rt_fs = rt * fs;
+            for (int i = 0; i < N; i++) g[i] = osm::exp2(-3.0f * 3.321928f * (float)len[i] / rt_fs);   /* 10^(-3 L / (T fs)) */
+        }
         float cd = onepole(1500.0f * osm::exp2(3.0f * clampf(k[2], 0.0f, 1.0f)), fs);
         c_damp += (cd - c_damp) * kc;
         int pd = (int)(clampf(k[1], 0.0f, 99.0f) * 0.001f * fs) + 1;
         m1.block(0.6f, n, fs); m2.block(0.83f, n, fs);
+        const float cd_ = c_damp;
+        const float g0 = g[0], g1 = g[1], g2 = g[2], g3 = g[3], g4 = g[4], g5 = g[5], g6 = g[6], g7 = g[7];
+        const float L0 = (float)len[0], L5 = (float)len[5];
+        float z0 = lpz[0], z1 = lpz[1], z2 = lpz[2], z3 = lpz[3], z4 = lpz[4], z5 = lpz[5], z6 = lpz[6], z7 = lpz[7];
         for (int i = 0; i < n; i++) {
             pre.in(in[i]);
             float x = pre.tap(pd) * 0.35f;
             x = ap(df[0], x, 0.7f); x = ap(df[1], x, 0.7f); x = ap(df[2], x, 0.6f); x = ap(df[3], x, 0.6f);
-            float o[N];
-            for (int j = 0; j < N; j++) {
-                float r = j == 0 ? l[j].tapf((float)len[j] + 8.0f * m1.at(i)) : j == 5 ? l[j].tapf((float)len[j] + 8.0f * m2.at(i))
-                                 : l[j].tap(len[j]);
-                lpz[j] += c_damp * (r - lpz[j]);
-                o[j] = lpz[j] * g[j];
-            }
-            /* Hadamard 8 (three butterfly stages), / sqrt(8) */
-            for (int s = 1; s < N; s <<= 1)
-                for (int j = 0; j < N; j += 2 * s)
-                    for (int q = j; q < j + s; q++) { float a = o[q], b = o[q + s]; o[q] = a + b; o[q + s] = a - b; }
-            for (int j = 0; j < N; j++) l[j].in(x + o[j] * 0.35355339f);
-            out[i] = (lpz[0] - lpz[1] + lpz[2] - lpz[3] + lpz[4] - lpz[5] + lpz[6] - lpz[7]) * 0.45f;
-            if (ST) outr[i] = (lpz[0] + lpz[1] - lpz[2] - lpz[3] + lpz[4] + lpz[5] - lpz[6] - lpz[7]) * 0.45f;
+            z0 += cd_ * (l[0].tapf(L0 + 8.0f * m1.at(i)) - z0);
+            z1 += cd_ * (l[1].out() - z1);
+            z2 += cd_ * (l[2].out() - z2);
+            z3 += cd_ * (l[3].out() - z3);
+            z4 += cd_ * (l[4].out() - z4);
+            z5 += cd_ * (l[5].tapf(L5 + 8.0f * m2.at(i)) - z5);
+            z6 += cd_ * (l[6].out() - z6);
+            z7 += cd_ * (l[7].out() - z7);
+            float o0 = z0 * g0, o1 = z1 * g1, o2 = z2 * g2, o3 = z3 * g3;
+            float o4 = z4 * g4, o5 = z5 * g5, o6 = z6 * g6, o7 = z7 * g7;
+            /* Hadamard 8 (three butterfly stages, exact s=1,2,4 order), / sqrt(8) */
+            float a0 = o0 + o1, a1 = o0 - o1, a2 = o2 + o3, a3 = o2 - o3;
+            float a4 = o4 + o5, a5 = o4 - o5, a6 = o6 + o7, a7 = o6 - o7;
+            float b0 = a0 + a2, b2 = a0 - a2, b1 = a1 + a3, b3 = a1 - a3;
+            float b4 = a4 + a6, b6 = a4 - a6, b5 = a5 + a7, b7 = a5 - a7;
+            l[0].in(x + (b0 + b4) * 0.35355339f);
+            l[1].in(x + (b1 + b5) * 0.35355339f);
+            l[2].in(x + (b2 + b6) * 0.35355339f);
+            l[3].in(x + (b3 + b7) * 0.35355339f);
+            l[4].in(x + (b0 - b4) * 0.35355339f);
+            l[5].in(x + (b1 - b5) * 0.35355339f);
+            l[6].in(x + (b2 - b6) * 0.35355339f);
+            l[7].in(x + (b3 - b7) * 0.35355339f);
+            out[i] = (z0 - z1 + z2 - z3 + z4 - z5 + z6 - z7) * 0.45f;
+            if (outr) outr[i] = (z0 + z1 - z2 - z3 + z4 + z5 - z6 - z7) * 0.45f;
         }
+        lpz[0] = z0; lpz[1] = z1; lpz[2] = z2; lpz[3] = z3;
+        lpz[4] = z4; lpz[5] = z5; lpz[6] = z6; lpz[7] = z7;
     }
 };
 
 struct Plate {                                              /* Dattorro's plate; with shim > 0, Shimmer */
     DL pre, d1, d2, d3, d4, a1, a2, m1, m2, t1, t2, t3, t4;
     Ring ps;                                                /* shimmer: the octave-up shifter's ring */
-    float bw = 0, dl = 0, dr = 0, lend = 0, rend = 0, ppos = 0, shz = 0, fs = 48000.0f;
+    float bw = 0, dl = 0, dr = 0, lend = 0, rend = 0, shz = 0, fs = 48000.0f;
     float dec = 0.5f, damp = 0.3f;
+    uint32_t pidx = 0;                                      /* exact 1/2048 phase index for shimmer shifter */
     Lfo mo;
     bool shimmer = false;
     void init(float *&m, float f, bool shim)
     {
         fs = f; shimmer = shim;
-        pre.init(m, 4800);
+        if (!shim) pre.init(m, 4800);
         d1.init(m, sc(142)); d2.init(m, sc(107)); d3.init(m, sc(379)); d4.init(m, sc(277));
         m1.init(m, sc(672) + 64); t1.init(m, sc(4453)); a1.init(m, sc(1800)); t2.init(m, sc(3720));
         m2.init(m, sc(908) + 64); t3.init(m, sc(4217)); a2.init(m, sc(2656)); t4.init(m, sc(3163));
         if (shim) { ps.b = m; ps.mask = 4095; ps.w = 0; m += 4096; }   /* (zero already) */
-        bw = dl = dr = lend = rend = ppos = shz = 0; dec = 0.5f; damp = 0.3f; mo = Lfo();
+        bw = dl = dr = lend = rend = shz = 0; pidx = 0; dec = 0.5f; damp = 0.3f; mo = Lfo();
     }
     /* the modulated tank allpass: length L + excursion, read at L + e */
     static float mod_ap(DL &d, float x, float g, float len)
@@ -616,58 +678,67 @@ struct Plate {                                              /* Dattorro's plate;
         d.in(v);
         return z + g * v;
     }
-    /* plate: decay, pre, tone; shimmer: decay, amount, tone. ST: the right side too (outr: Dattorro's two outputs'
-     * difference, where the left is their sum) */
-    template <bool ST = false> void run(const float *in, float *out, int n, const float *k, float kc, float *outr = nullptr)
+    /* plate: decay, pre, tone; shimmer: decay, amount, tone. outr != nullptr: stereo right side */
+    template <int SHIM = -1> void run(const float *in, float *out, int n, const float *k, float kc, float *outr = nullptr)
     {
-        float tdec = shimmer ? 0.3f + 0.55f * clampf(k[0], 0.0f, 1.0f) : 0.3f + 0.67f * clampf(k[0], 0.0f, 1.0f);
-        float tone = clampf(k[2], 0.0f, 1.0f), shim = shimmer ? 0.55f * clampf(k[1], 0.0f, 1.0f) : 0.0f;
+        const bool shim_on = SHIM >= 0 ? (SHIM != 0) : shimmer;
+        float tdec = shim_on ? 0.3f + 0.55f * clampf(k[0], 0.0f, 1.0f) : 0.3f + 0.67f * clampf(k[0], 0.0f, 1.0f);
+        float tone = clampf(k[2], 0.0f, 1.0f), shim = shim_on ? 0.55f * clampf(k[1], 0.0f, 1.0f) : 0.0f;
         dec += (tdec - dec) * kc;
         damp += ((1.0f - tone) * 0.7f + 0.0005f - damp) * kc;
-        int pd = shimmer ? 1 : (int)(clampf(k[1], 0.0f, 99.0f) * 0.001f * fs) + 1;
+        int pd = shim_on ? 1 : (int)(clampf(k[1], 0.0f, 99.0f) * 0.001f * fs) + 1;
         mo.block(1.0f, n, fs);
         const float e = 16.0f * S48;
-        float L1 = (float)sc(672) + 30.0f, L2 = (float)sc(908) + 30.0f, sh_c = onepole(300.0f, fs);
-        const float W = 2048.0f;
+        const float L1 = (float)sc(672) + 30.0f, L2 = (float)sc(908) + 30.0f;
+        const float sh_c = shim_on ? onepole(300.0f, fs) : 0.0f;
+        const float dec_ = dec, d1_ = 1.0f - damp;
+        float bw_ = bw, dl_ = dl, dr_ = dr, lend_ = lend, rend_ = rend, shz_ = shz;
+        uint32_t pi = pidx;
         for (int i = 0; i < n; i++) {
-            pre.in(in[i]);
-            float x = pre.tap(pd) * 0.5f;
-            bw += 0.9995f * (x - bw);
-            x = ap(d1, bw, 0.75f); x = ap(d2, x, 0.75f); x = ap(d3, x, 0.625f); x = ap(d4, x, 0.625f);
-            if (shimmer) {                                   /* octave up (two heads, crossfaded) of the tank */
-                ps.push(0.5f * (lend + rend));
-                ppos += 1.0f / W; if (ppos >= 1.0f) ppos -= 1.0f;
-                float p2 = half_on(ppos);
-                float w1 = tri(ppos);
-                float up = ps.read(2.0f + W * (1.0f - ppos)) * w1 + ps.read(2.0f + W * (1.0f - p2)) * (1.0f - w1);
-                float hpo = up - shz; shz += sh_c * hpo;      /* no low octave mud */
+            float x;
+            if (shim_on) {
+                x = in[i] * 0.5f;
+            } else {
+                pre.in(in[i]);
+                x = pre.tap(pd) * 0.5f;
+            }
+            bw_ += 0.9995f * (x - bw_);
+            x = ap(d1, bw_, 0.75f); x = ap(d2, x, 0.75f); x = ap(d3, x, 0.625f); x = ap(d4, x, 0.625f);
+            if (shim_on) {                                   /* octave up (two heads, crossfaded) of the tank */
+                ps.push(0.5f * (lend_ + rend_));
+                pi = (pi + 1u) & 2047u;
+                uint32_t pi2 = (pi + 1024u) & 2047u;
+                float w1 = (float)(pi < 1024u ? pi : 2048u - pi) * (1.0f / 1024.0f);
+                float up = ps.at(2050u - pi) * w1 + ps.at(2050u - pi2) * (1.0f - w1);
+                float hpo = up - shz_; shz_ += sh_c * hpo;    /* no low octave mud */
                 x += shim * hpo;
             }
             float s = mo.at(i);
-            float l = mod_ap(m1, x + dec * rend, -0.7f, L1 + e * s);
+            float l = mod_ap(m1, x + dec_ * rend_, -0.7f, L1 + e * s);
             float tl = t1.out(); t1.in(l);
-            dl += (1.0f - damp) * (tl - dl);                 /* damping: dl = (1 - d) tl + d dl */
-            float l2 = ap(a1, dl * dec, 0.5f);
+            dl_ += d1_ * (tl - dl_);                          /* damping: dl = (1 - d) tl + d dl */
+            float l2 = ap(a1, dl_ * dec_, 0.5f);
             float new_l = t2.out(); t2.in(l2);
-            float r = mod_ap(m2, x + dec * lend, -0.7f, L2 - e * s);
+            float r = mod_ap(m2, x + dec_ * lend_, -0.7f, L2 - e * s);
             float tr = t3.out(); t3.in(r);
-            dr += (1.0f - damp) * (tr - dr);
-            float r2 = ap(a2, dr * dec, 0.5f);
+            dr_ += d1_ * (tr - dr_);
+            float r2 = ap(a2, dr_ * dec_, 0.5f);
             float new_r = t4.out(); t4.in(r2);
-            lend = sat(new_l); rend = sat(new_r);            /* (bounded, even with shimmer) */
+            lend_ = sat(new_l); rend_ = sat(new_r);           /* (bounded, even with shimmer) */
             float yl = t3.tap(sc(266)) + t3.tap(sc(2974)) - a2.tap(sc(1913)) + t4.tap(sc(1996)) - t1.tap(sc(1990))
                      - a1.tap(sc(187)) - t2.tap(sc(1066));
             float yr = t1.tap(sc(353)) + t1.tap(sc(3627)) - a1.tap(sc(1228)) + t2.tap(sc(2673)) - t3.tap(sc(2111))
                      - a2.tap(sc(335)) - t4.tap(sc(121));
             out[i] = (yl + yr) * 0.3f;
-            if (ST) outr[i] = (yl - yr) * 0.3f;
+            if (outr) outr[i] = (yl - yr) * 0.3f;
         }
+        bw = bw_; dl = dl_; dr = dr_; lend = lend_; rend = rend_; shz = shz_; pidx = pi;
     }
 };
 
 struct Spring {                                             /* chirp allpasses into two damped loops */
     static constexpr int NS = 10, K = 4;
-    float xs[NS][K] = {{0}}, ys[NS][K] = {{0}};
+    float xs[K][NS] = {{0}}, ys[K][NS] = {{0}};
     int ci = 0;
     DL l1, l2;
     float lp1 = 0, lp2 = 0, hpz = 0, fs = 48000.0f;
@@ -680,30 +751,33 @@ struct Spring {                                             /* chirp allpasses i
         l1.init(m, 2017 + 16); l2.init(m, 1531);
         drip = Lfo();
     }
-    /* decay, tone; ST: the right side too (outr: the two loops the other way round, one inverted) */
-    template <bool ST = false> void run(const float *in, float *out, int n, const float *k, float kc, float *outr = nullptr)
+    /* decay, tone; outr != nullptr: stereo right side */
+    void run(const float *in, float *out, int n, const float *k, float kc, float *outr = nullptr)
     {
         (void)kc;
         float g = 0.55f + 0.4f * clampf(k[0], 0.0f, 1.0f), c = onepole(1800.0f * osm::exp2(2.0f * clampf(k[1], 0.0f, 1.0f)), fs);
         float ch = onepole(120.0f, fs);
         drip.block(0.35f, n, fs);
+        float lp1_ = lp1, lp2_ = lp2, hpz_ = hpz;
+        int j = ci;
         for (int i = 0; i < n; i++) {
             float x = in[i];
-            float hpo = x - hpz; hpz += ch * hpo; x = hpo;
-            int j = ci;                                      /* slot j holds the values from K samples ago */
+            float hpo = x - hpz_; hpz_ += ch * hpo; x = hpo;
+            float *xp = xs[j], *yp = ys[j];                  /* slot j holds the values from K samples ago */
             for (int s = 0; s < NS; s++) {                   /* y = a x + x[n-K] - a y[n-K]: stretched allpass, a 0.6 */
-                float yv = 0.6f * x + xs[s][j] - 0.6f * ys[s][j];
-                xs[s][j] = x; ys[s][j] = yv;
+                float yv = 0.6f * x + xp[s] - 0.6f * yp[s];
+                xp[s] = x; yp[s] = yv;
                 x = yv;
             }
-            ci = j + 1 >= K ? 0 : j + 1;
+            j = j + 1 >= K ? 0 : j + 1;
             float o1 = l1.tapf(2017.0f + 6.0f * drip.at(i)), o2 = l2.out();
-            lp1 += c * (o1 - lp1); lp2 += c * (o2 - lp2);
-            l1.in(x + g * lp2);
-            l2.in(x * 0.7f + g * lp1);
-            out[i] = (lp1 + 0.6f * lp2) * 0.45f + x * 0.15f;
-            if (ST) outr[i] = (lp2 - 0.6f * lp1) * 0.45f + x * 0.15f;
+            lp1_ += c * (o1 - lp1_); lp2_ += c * (o2 - lp2_);
+            l1.in(x + g * lp2_);
+            l2.in(x * 0.7f + g * lp1_);
+            out[i] = (lp1_ + 0.6f * lp2_) * 0.45f + x * 0.15f;
+            if (outr) outr[i] = (lp2_ - 0.6f * lp1_) * 0.45f + x * 0.15f;
         }
+        ci = j; lp1 = lp1_; lp2 = lp2_; hpz = hpz_;
     }
 };
 
@@ -766,43 +840,37 @@ template <int ONLY = -1> struct RevT {
         if (s0 == 0.0f && s1 == 0.0f && idle > 1500) return;   /* off and the tail is gone (~1 s): skip */
         if (n > 64) n = 64;
         float inv = 1.0f / (float)n;
-        if (xr) { stereo(x, xr, n, ty, kv, k, m0, m1, a0, a1, s0, s1); return; }
-        for (int i = 0; i < n; i++) in[i] = x[i] * (s0 + (s1 - s0) * (float)(i + 1) * inv);
+        if (xr) {
+            for (int i = 0; i < n; i++) in[i] = 0.5f * (x[i] + xr[i]) * (s0 + (s1 - s0) * (float)(i + 1) * inv);
+        } else {
+            for (int i = 0; i < n; i++) in[i] = x[i] * (s0 + (s1 - s0) * (float)(i + 1) * inv);
+        }
+        float *wr = xr ? wetr : nullptr;
         switch (ty) {
-        case REV_HALL: hall.run(in, wet, n, kk, k); break;
-        case REV_PLATE: case REV_SHIMMER: plate.run(in, wet, n, kk, k); break;
-        case REV_SPRING: spring.run(in, wet, n, kk, k); break;
-        default: room.run(in, wet, n, kv, k);                /* (it glides its own controls) */
+        case REV_HALL: hall.run(in, wet, n, kk, k, wr); break;
+        case REV_PLATE: case REV_SHIMMER:
+            plate.run<ONLY == REV_PLATE ? 0 : ONLY == REV_SHIMMER ? 1 : -1>(in, wet, n, kk, k, wr);
+            break;
+        case REV_SPRING: spring.run(in, wet, n, kk, k, wr); break;
+        default: room.run(in, wet, n, kv, k, wr);            /* (it glides its own controls) */
         }
         float peak = 0;
-        for (int i = 0; i < n; i++) {
-            float f = (float)(i + 1) * inv;
-            x[i] += wet[i] * (m0 + (m1 - m0) * f) * (a0 + (a1 - a0) * f);
-            float a = wet[i] < 0 ? -wet[i] : wet[i];
-            peak = a > peak ? a : peak;
-        }
-        idle = s0 == 0.0f && s1 == 0.0f && peak < 1e-6f ? idle + 1 : 0;
-    }
-    /* process's stereo half (its glides worked out) */
-    void stereo(float *x, float *xr, int n, int ty, const float *kv, float k, float m0, float m1, float a0, float a1,
-                float s0, float s1)
-    {
-        float inv = 1.0f / (float)n;
-        for (int i = 0; i < n; i++) in[i] = 0.5f * (x[i] + xr[i]) * (s0 + (s1 - s0) * (float)(i + 1) * inv);
-        switch (ty) {
-        case REV_HALL: hall.run<true>(in, wet, n, kk, k, wetr); break;
-        case REV_PLATE: case REV_SHIMMER: plate.run<true>(in, wet, n, kk, k, wetr); break;
-        case REV_SPRING: spring.run<true>(in, wet, n, kk, k, wetr); break;
-        default: room.run<true>(in, wet, n, kv, k, wetr);
-        }
-        float peak = 0;
-        for (int i = 0; i < n; i++) {
-            float f = (float)(i + 1) * inv;
-            x[i] += wet[i] * (m0 + (m1 - m0) * f) * (a0 + (a1 - a0) * f);   /* (as the mono loop: its roundings) */
-            xr[i] += wetr[i] * (m0 + (m1 - m0) * f) * (a0 + (a1 - a0) * f);
-            float a = wet[i] < 0 ? -wet[i] : wet[i];          /* (the left's, as mono: the right's tail ends with it,
+        if (xr) {
+            for (int i = 0; i < n; i++) {
+                float f = (float)(i + 1) * inv;
+                x[i] += wet[i] * (m0 + (m1 - m0) * f) * (a0 + (a1 - a0) * f);   /* (as the mono loop: its roundings) */
+                xr[i] += wetr[i] * (m0 + (m1 - m0) * f) * (a0 + (a1 - a0) * f);
+                float a = wet[i] < 0 ? -wet[i] : wet[i];      /* (the left's, as mono: the right's tail ends with it,
                                                                     below -120 dB) */
-            peak = a > peak ? a : peak;
+                peak = a > peak ? a : peak;
+            }
+        } else {
+            for (int i = 0; i < n; i++) {
+                float f = (float)(i + 1) * inv;
+                x[i] += wet[i] * (m0 + (m1 - m0) * f) * (a0 + (a1 - a0) * f);
+                float a = wet[i] < 0 ? -wet[i] : wet[i];
+                peak = a > peak ? a : peak;
+            }
         }
         idle = s0 == 0.0f && s1 == 0.0f && peak < 1e-6f ? idle + 1 : 0;
     }
