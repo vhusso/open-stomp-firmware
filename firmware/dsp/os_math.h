@@ -7,10 +7,18 @@
 #include <stdint.h>
 #include <string.h>
 
-#ifdef __cplusplus
-#define OSM_INLINE inline                          /* (C++: as osm:: always was, which GCC inlines by the same rules) */
+#if defined(__arm__) && !defined(ENG_KIND)
+#  ifdef __cplusplus
+#    define OSM_INLINE inline __attribute__((noinline))
+#  else
+#    define OSM_INLINE static __attribute__((noinline, unused))
+#  endif
 #else
-#define OSM_INLINE static inline
+#  ifdef __cplusplus
+#    define OSM_INLINE inline                      /* (C++: as osm:: always was, which GCC inlines by the same rules) */
+#  else
+#    define OSM_INLINE static inline
+#  endif
 #endif
 
 /* 2^x for |x| < 126: integer part into the exponent, fraction by a degree-6 polynomial. */

@@ -8,7 +8,6 @@
 #include "os_dsp.h"
 #include "os_math.h"
 #include "arm_math.h"
-#include "Utility/dcblock.h"
 #include "nam_a2.h"
 #include "nam_light.h"
 #include "ir_conv.h"
@@ -71,7 +70,21 @@ struct Gate {
     inline float tick(float x, float thr_open, float thr_close) { return x * gain(x, thr_open, thr_close); }
 };
 
-daisysp::DcBlock dc;
+struct DcBlock {
+    float x1 = 0.0f, y1 = 0.0f, g = 0.0f;
+    void Init(float fs) { x1 = 0.0f; y1 = 0.0f; g = 1.0f - 10.0f / fs; }
+    inline void process(const float *in, float *out, int n)
+    {
+        float px = x1, py = y1;
+        const float a = g;
+        for (int i = 0; i < n; i++) {
+            float x = in[i], y = x - px + a * py;
+            px = x; py = y; out[i] = y;
+        }
+        x1 = px; y1 = py;
+    }
+};
+DcBlock dc;
 Gate gate;
 PeakLimiter limiter, tap_limiter;
 
@@ -203,7 +216,7 @@ const WahModel wah_models[DSP_WAH_MODELS] = {
 struct Wah {
     float ic1, ic2, pos, mix, lvl;
     void init() { ic1 = ic2 = pos = mix = 0.0f; lvl = 1.0f; }
-    void run(float *x, int n, const dsp_params::dsp_x &px, float k, float inv)
+    __attribute__((noinline)) void run(float *x, int n, const dsp_params::dsp_x &px, float k, float inv)
     {
         float want = onoff(px.on);
         if (want == 0.0f && mix == 0.0f) return;
@@ -378,7 +391,7 @@ int slot_of(int inst)                                      /* an instance's engi
 void fx_run2(int s, FxSlot &f, int32_t t, bool on, const float *k, const Ctx &c, int state, bool mono);
 
 /* a type change: the old engine (y: its right side, or none) fades out over 8 ms, then the new one is asked for */
-void fx_switch(int s, FxSlot &f, int32_t t, bool on, const float *k, const Ctx &c, float *y)
+__attribute__((cold, noinline)) void fx_switch(int s, FxSlot &f, int32_t t, bool on, const float *k, const Ctx &c, float *y)
 {
     const int n = c.n;
     if (!f.out) { f.out = true; f.g = 1.0f; }
@@ -459,7 +472,7 @@ void fx_run2(int s, FxSlot &f, int32_t t, bool on, const float *k, const Ctx &c,
         st = true;
     }
 }
-void fx_drop(int inst)                                     /* it left the chain */
+__attribute__((cold, noinline)) void fx_drop(int inst)                                     /* it left the chain */
 {
     int s = slot_of(inst);
     if (s < 0) return;
@@ -553,10 +566,13 @@ void cab_run(int e, float on, float level_db, float lcut, float hcut, const Ctx 
     if ((co0 > 1e-4f || co1 > 1e-4f) && n % IR_BLOCK == 0) {   /* the cab needs whole 32-sample blocks */
         if (co0 <= 1e-4f) { ir_reset_at(e); cut.init(fs_); }   /* coming on: no stale history */
         ir_process_at(e, pre, ampbuf, n);
-        /* the cuts: the Parametric EQ with every other band flat (skipped) */
+        /* the cuts: the Parametric EQ with every other band flat (skipped when both cuts are off and at rest) */
         float hc = hcut > 0.0f ? hcut : 20000.0f;
-        const float ck[EQ_K] = {lcut, 0, 100, 0, 250, 1, 0, 800, 0.9f, 0, 2500, 1, 0, 3000, hc, 0};
-        cut.process(ampbuf, n, true, EQT_PARAM, ck, c.k_ctl);
+        bool cut_on = lcut > EQ_LCUT_OFF || hc < EQ_HCUT_OFF;
+        if (cut_on || (cut.type >= 0 && !cut.rest)) {
+            const float ck[EQ_K] = {lcut, 0, 100, 0, 250, 1, 0, 800, 0.9f, 0, 2500, 1, 0, 3000, hc, 0};
+            cut.process(ampbuf, n, cut_on, EQT_PARAM, ck, c.k_ctl);
+        }
         for (int i = 0; i < n; i++) {
             float f = (float)(i + 1) * inv, a = co0 + (co1 - co0) * f, g = cl0 + (cl1 - cl0) * f;
             pre[i] = pre[i] * (1.0f - a) + ampbuf[i] * g * a;
@@ -571,7 +587,7 @@ void st_cab(const Ctx &c)
 }
 
 /* an EQ on both sides while the chain is stereo: the right its own state, from the left's where it starts */
-void copy_eq(osfx::Eq &d, const osfx::Eq &s)
+__attribute__((cold, noinline)) void copy_eq(osfx::Eq &d, const osfx::Eq &s)
 {
     d = s;
     d.bq.pState = d.state; d.bq.pCoeffs = d.coef;           /* (its own, not the copied pointers) */
@@ -633,7 +649,7 @@ void run_inst(int inst, const Ctx &c)
 /* build 83: the Split at chain[k] (dsp_process runs its rows between these): split_begin returns the end of its rows
  * (the Merge's index), or 0 when it is off (the signal passes, the rows wait); split_row(2) before row B; split_end
  * is the Merge. */
-int split_begin(int k, const Ctx &c)
+__attribute__((noinline)) int split_begin(int k, const Ctx &c)
 {
     const dsp_params::dsp_x &x = c.p->x[DSP_SPLIT];
     int e = k + 1;
@@ -652,7 +668,7 @@ void split_row_b(const Ctx &c)
     for (int i = 0; i < c.n; i++) { X->s_a[i] = pre[i]; pre[i] = X->s_in[i]; }
     st = false;
 }
-void split_end(const Ctx &c)
+__attribute__((noinline)) void split_end(const Ctx &c)
 {
     const dsp_params::dsp_x &x = c.p->x[DSP_SPLIT];
     const int n = c.n;
@@ -680,7 +696,7 @@ void split_end(const Ctx &c)
 }
 
 /* the chain now holds want[0..n), its rows rows[0..n) */
-void chain_set(const int8_t *want, const int8_t *rows, int n)
+__attribute__((cold, noinline)) void chain_set(const int8_t *want, const int8_t *rows, int n)
 {
     uint32_t now = 0;
     for (int k = 0; k < n; k++) { chain[k] = want[k]; chrow[k] = rows[k]; now |= 1u << want[k]; }
@@ -722,7 +738,7 @@ extern "C" uint32_t dsp_prof(uint32_t *each, int reset)
     return t;
 }
 static void dsp_process_(const float *in, float *out, int n, const struct dsp_params *p);
-static void stereo_end(float *out, int n, const dsp_params *p, const Ctx &c, float d1, float o0, float o1, float v0,
+static __attribute__((noinline)) void stereo_end(float *out, int n, const dsp_params *p, const Ctx &c, float d1, float o0, float o1, float v0,
                        float v1);
 extern "C" void dsp_process(const float *in, float *out, int n, const struct dsp_params *p)
 {
@@ -739,7 +755,7 @@ extern "C" void dsp_process(const float *in, float *out, int n, const struct dsp
         prof_worst_total = t;
     }
 }
-static void cut_off(const dsp_params *p)                   /* v59e: (a preset change, silent) off blocks: off at once */
+static __attribute__((cold, noinline)) void cut_off(const dsp_params *p)                   /* v59e: (a preset change, silent) off blocks: off at once */
 {
     if (p->gate_on <= 0.5f) s_gate_on = 0.0f;
     if (p->amp_on <= 0.5f) amps[0].on = 0.0f;
@@ -863,7 +879,7 @@ static void dsp_process_(const float *in, float *out, int n, const struct dsp_pa
     else o1 = o0 + step;
     o1 = o1 < 0.0f ? 0.0f : o1 > 1.0f ? 1.0f : o1;
 
-    for (int i = 0; i < n; i++) pre[i] = dc.Process(in[i]);
+    dc.process(in, pre, n);
     st = false;                                            /* (the chain starts mono: the input) */
     if (d0 != 1.0f || d1 != 1.0f)                                           /* fade the chain's input too, so every block's */
         for (int i = 0; i < n; i++) pre[i] *= d0 + (d1 - d0) * (float)(i + 1) * c.inv;   /* input glides */

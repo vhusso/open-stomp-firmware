@@ -138,6 +138,18 @@ static void stop_now(struct looper *L)
 static int idle_in(struct looper *L, const float *in, int n)
 {
     if (!L->pre) return n;                                 /* (not set up) */
+    if (L->state == LOOP_EMPTY) {                          /* steady idle: no arm/threshold checks, hoisted ring state */
+        int16_t *pre = L->pre;
+        uint32_t w = L->pre_w, pn = L->pre_n;
+        for (int i = 0; i < n; i++) {
+            pre[w] = sat16(in[i]);
+            if (++w >= LOOP_PRE) w = 0;
+        }
+        pn += (uint32_t)n;
+        L->pre_w = w;
+        L->pre_n = pn < LOOP_PRE ? pn : LOOP_PRE;
+        return n;
+    }
     for (int i = 0; i < n; i++) {
         if (L->state == LOOP_ARM && L->start_in && --L->start_in == 0) { rec_begin(L, 0, 1); return i; }
         L->pre[L->pre_w] = sat16(in[i]);
