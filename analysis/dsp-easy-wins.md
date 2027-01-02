@@ -137,3 +137,18 @@ Adding Hall reverb saves another −12,166 instr/block on top of these totals (e
 3. A/B listen to Cab IR (512…4096) and Light Amp, test live Cab Length adjustments and IR loads during playback.
 4. Stress-test free-chain reordering, stereo/mono transitions, reverb switching (including Plate/Shimmer), and installed module type changes while playing.
 5. Run pinned Linux Nix/QEMU CI on the fork before proposing any commits upstream.
+
+## Staged Hardware & Upstream Strategy
+
+Keep `perf/dsp-easy-wins` in the fork (do **not** notify upstream maintainer about it yet):
+
+1. **Stage 1 — `fork/full-optimization` (`9550fa4`) & focused PR branches (`#132`, `#114`, `#125`)**
+   - Verify on Soran Dual Stomp Pedal Lite first; land these requested, 100 % bit-exact fixes upstream in order (`test/132-chain-alloc`, `fix/132-picker-ocram`, `fix/114-nam-batch`, `fix/125-c3-direct-reset`, optional `test/firmware-performance`).
+2. **Stage 2 — `perf/dsp-easy-wins` (this branch)**
+   - Run pinned Linux Nix/QEMU CI on the fork (optional before pedal arrival).
+   - Flash on Dual Stomp Lite and capture real `prof` CPU% before/after, real stack high-water, and Cab/Light A/B listening.
+   - Only after Stage 1 settles and real hardware numbers are in hand, consider offering clean, small upstream PRs:
+     - **Bit-exact wins first**: OD/Comp specialization, Hall/Room/Plate/Shimmer/Spring + SDK parity + exact reverb arenas, ISR static `dsp_params` + EQ/DC/looper.
+     - **Separate PR**: `PConv` real FFT + lossless Cab Length restoration (`fe77088`, genuine bugfix + 2× Cab/Light speedup, ~−130 dB audio-equivalent).
+3. **Stage 3 — `fork/sample-drums` (`d3f1595`)**
+   - Test sample-based drum kits on Dual Stomp Lite (and optionally integrate `perf/dsp-easy-wins` onto it afterward to inherit the extra ITCM/DTCM/flash headroom; only `pconv.h` and `ir_conv.cpp` overlap).
