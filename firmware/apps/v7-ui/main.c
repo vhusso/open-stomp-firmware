@@ -3669,7 +3669,7 @@ UI_COLD static const char *skip_tok(const char *q)
     return q;
 }
 
-static void dr_kits_scan(void)
+UI_COLD static void dr_kits_scan(void)
 {
     for (int i = 0; i < DR_KIT_SLOTS; i++) {
         dr_kit_used[i] = 0;
@@ -4703,74 +4703,74 @@ int main(void)
                 o = put(o, " bdsp=");
                 for (int k = 0; k < chain_len; k++) { int b2 = chain_list[k]; if (k) *o++ = ','; o = fmt_u(o, (uint32_t)b2); *o++ = ':'; o = fmt_u(o, blk_dsp[b2]); }
             }
-            o = put(o, " late="); o = fmt_u(o, s.late);
-            o = put(o, " ovl="); o = fmt_u(o, s.overloads);
+            o = kv_u(o, " late=", s.late);
+            o = kv_u(o, " ovl=", s.overloads);
             o = put(o, " ovl_gap="); o = fmt_fix(o, (int32_t)((uint64_t)s.ovl_gap * 1000u / period), 1);   /* v59g: % of */
             o = put(o, " ovl_cyc="); o = fmt_fix(o, (int32_t)((uint64_t)s.ovl_cyc * 1000u / period), 1);   /* a block */
-            o = put(o, " ovl_after="); o = fmt_u(o, ovl_after_ms);
-            o = put(o, " ovl_starved="); o = fmt_u(o, s.ovl_starved);   /* issue #49: of ovl, the main loop starved */
-            o = put(o, " starve=");  o = fmt_u(o, s.starved[0] + s.starved[1]);
-            if (note_n) { o = put(o, " note="); o = fmt_u(o, note_n); *o++ = ':'; o = put(o, note_t); }   /* #94 */
-            o = put(o, " err="); o = fmt_u(o, s.errors[0] + s.errors[1]);
-            o = put(o, " rate="); o = fmt_u(o, rate);
+            o = kv_u(o, " ovl_after=", ovl_after_ms);
+            o = kv_u(o, " ovl_starved=", s.ovl_starved);   /* issue #49: of ovl, the main loop starved */
+            o = kv_u(o, " starve=", s.starved[0] + s.starved[1]);
+            if (note_n) { o = kv_u(o, " note=", note_n); *o++ = ':'; o = put(o, note_t); }   /* #94 */
+            o = kv_u(o, " err=", s.errors[0] + s.errors[1]);
+            o = kv_u(o, " rate=", rate);
             o = put(o, " ui="); for (const char *u = ui_state(); *u; u++) *o++ = *u == ' ' ? '_' : *u;   /* (v51: one
                                                               field: "Global EQ:2" split the Bluetooth deltas) */
             o = put(o, tun_on ? " tuner=1" : " tuner=0");       /* v39: the reading (note: e.g. E1, A#2; "-" none) */
             if (tun_on) {
                 o = put(o, " tun_note=");
-                if (tun_rd.valid) { o = put(o, tuner_note_name(tun_rd.note)); o = fmt_u(o, (uint32_t)tuner_note_octave(tun_rd.note)); }
+                if (tun_rd.valid) o = kv_u(o, tuner_note_name(tun_rd.note), (uint32_t)tuner_note_octave(tun_rd.note));
                 else o = put(o, "-");
                 o = put(o, " tun_cents="); o = fmt_fix(o, (int32_t)(tun_rd.cents * 10.0f + (tun_rd.cents < 0 ? -0.5f : 0.5f)), 1);
                 o = put(o, " tun_hz="); o = fmt_fix(o, (int32_t)(tun_rd.hz * 100.0f + 0.5f), 2);
                 o = put(o, tun_rd.live ? " tun_live=1" : " tun_live=0");
                 o = put(o, tun_idle ? " tun_idle=1" : " tun_idle=0");
             }
-            o = put(o, " tun_us="); o = fmt_u(o, tun_cyc_max / (CYCLES_PER_MS / 1000u));
+            o = kv_u(o, " tun_us=", tun_cyc_max / (CYCLES_PER_MS / 1000u));
             o = put(o, usb_midi_mounted() ? " midi=1" : " midi=0");   /* v41 */
-            o = put(o, " midi_rx="); o = fmt_u(o, midi_rx); o = put(o, " midi_tx="); o = fmt_u(o, midi_tx);
+            o = kv_u(o, " midi_rx=", midi_rx); o = kv_u(o, " midi_tx=", midi_tx);
             {                                              /* v47 */
                 static const char *const bs[4] = {"off", "start", "ready", "linked"};
-                o = put(o, " ble="); o = put(o, bs[ble_state() & 3]);
-                o = put(o, " ble_rx="); o = fmt_u(o, ble_st.rx); o = put(o, " ble_tx="); o = fmt_u(o, ble_st.tx);
-                o = put(o, " ble_msgs="); o = fmt_u(o, ble_st.msgs);
-                o = put(o, " ble_err="); o = fmt_u(o, ble_st.errors + ble_st.overruns + ble_st.dropped);
-                o = put(o, " ble_txdrop="); o = fmt_u(o, ble_st.tx_drop);   /* v50d: apart (text the module had no room for) */
-                o = put(o, " ble_resent="); o = fmt_u(o, ble_st.resent);   /* v50 */
-                o = put(o, " ble_lost="); o = fmt_u(o, ble_st.lost);
-                o = put(o, " ble_bad_in="); o = fmt_u(o, ble_st.bad_in);   /* build 135 */
-                o = put(o, " ble_dup_in="); o = fmt_u(o, ble_st.dup_in);
-                o = put(o, " ble_ack_late="); o = fmt_u(o, ble_st.ack_late);
-                o = put(o, " ble_ovr="); o = fmt_u(o, ble_st.overruns);
+                o = kv_s(o, " ble=", bs[ble_state() & 3]);
+                o = kv_u(o, " ble_rx=", ble_st.rx); o = kv_u(o, " ble_tx=", ble_st.tx);
+                o = kv_u(o, " ble_msgs=", ble_st.msgs);
+                o = kv_u(o, " ble_err=", ble_st.errors + ble_st.overruns + ble_st.dropped);
+                o = kv_u(o, " ble_txdrop=", ble_st.tx_drop);   /* v50d: apart (text the module had no room for) */
+                o = kv_u(o, " ble_resent=", ble_st.resent);    /* v50 */
+                o = kv_u(o, " ble_lost=", ble_st.lost);
+                o = kv_u(o, " ble_bad_in=", ble_st.bad_in);    /* build 135 */
+                o = kv_u(o, " ble_dup_in=", ble_st.dup_in);
+                o = kv_u(o, " ble_ack_late=", ble_st.ack_late);
+                o = kv_u(o, " ble_ovr=", ble_st.overruns);
                 o = put(o, ble_host() ? " ble_host=1" : " ble_host=0");   /* v48: the Manager over Bluetooth */
             }
-            o = put(o, " bpm="); o = fmt_u(o, tap_beat ? (60000u + tap_beat / 2u) / tap_beat : 0u);
-            o = put(o, " scene="); o = fmt_u(o, (uint32_t)scene_cur + 1);   /* v42 */
+            o = kv_u(o, " bpm=", tap_beat ? (60000u + tap_beat / 2u) / tap_beat : 0u);
+            o = kv_u(o, " scene=", (uint32_t)scene_cur + 1);   /* v42 */
             {                                              /* v45 */
                 static const char *const ls[6] = {"empty", "rec", "play", "dub", "stop", "arm"};   /* (build 140: arm) */
-                o = put(o, " loop="); o = put(o, ls[LP.state % 6]);
-                o = put(o, " loop_len_ms="); o = fmt_u(o, LP.len / 48u);
-                o = put(o, " loop_pos_ms="); o = fmt_u(o, LP.pos / 48u);
-                o = put(o, " loop_undo="); o = fmt_u(o, (uint32_t)((LP.can_undo > 0) | (LP.can_redo > 0) << 1 | LP.layer << 2));
+                o = kv_s(o, " loop=", ls[LP.state % 6]);
+                o = kv_u(o, " loop_len_ms=", LP.len / 48u);
+                o = kv_u(o, " loop_pos_ms=", LP.pos / 48u);
+                o = kv_u(o, " loop_undo=", (uint32_t)((LP.can_undo > 0) | (LP.can_redo > 0) << 1 | LP.layer << 2));
                 /* build 140: the levels of undo / redo; reverse | half speed << 1 | stopping << 2; the waveform's count */
-                o = put(o, " loop_levels="); o = fmt_u(o, (uint32_t)LP.can_undo); *o++ = '/'; o = fmt_u(o, (uint32_t)LP.can_redo);
-                o = put(o, " loop_play="); o = fmt_u(o, (uint32_t)(LP.rev | LP.half << 1 | (LP.stopping ? 4 : 0)));
-                o = put(o, " loop_wave="); o = fmt_u(o, loop_peak_gen);
+                o = kv_u(o, " loop_levels=", (uint32_t)LP.can_undo); *o++ = '/'; o = fmt_u(o, (uint32_t)LP.can_redo);
+                o = kv_u(o, " loop_play=", (uint32_t)(LP.rev | LP.half << 1 | (LP.stopping ? 4 : 0)));
+                o = kv_u(o, " loop_wave=", loop_peak_gen);
             }
-            o = put(o, " drums="); o = fmt_u(o, (uint32_t)dr_on);   /* v51 */
-            o = put(o, " cc="); o = fmt_u(o, (uint32_t)nccg); *o++ = '/'; o = fmt_u(o, (uint32_t)nccp);   /* v55 */
-            o = put(o, " fsm="); o = fmt_u(o, fsm_sum());          /* build 120: the Per Preset footswitches (fsmap.h) */
-            o = put(o, " cc_learn="); o = fmt_u(o, (uint32_t)cc_learn_on);
-            o = put(o, " exp_learn="); o = fmt_u(o, (uint32_t)exp_learn_slot());   /* build 89: 0, 1 A, 2 B */
+            o = kv_u(o, " drums=", (uint32_t)dr_on);       /* v51 */
+            o = kv_u(o, " cc=", (uint32_t)nccg); *o++ = '/'; o = fmt_u(o, (uint32_t)nccp);   /* v55 */
+            o = kv_u(o, " fsm=", fsm_sum());               /* build 120: the Per Preset footswitches (fsmap.h) */
+            o = kv_u(o, " cc_learn=", (uint32_t)cc_learn_on);
+            o = kv_u(o, " exp_learn=", (uint32_t)exp_learn_slot());   /* build 89: 0, 1 A, 2 B */
             o = exp_status(o);                             /* v60: model=, exp= (expr.h) */
-            o = put(o, " btn_learn="); o = bind_listen < 0 ? put(o, "-") : put(o, skeys_name(&bmap[bind_listen]) + 4);
-            o = put(o, " fs_mode="); o = fmt_u(o, (uint32_t)sidx(&s_fs_mode));   /* v43: 0 presets 1 scenes 2 stomp */
-            o = put(o, " scene_vals="); o = fmt_u(o, (uint32_t)scene_vals);
-            o = put(o, " preset="); o = fmt_u(o, (uint32_t)(preset_cur + 1));
-            o = put(o, " pgen="); o = fmt_u(o, preset_list_gen);   /* build 131: the preset list / settings changed (#70) */
-            o = put(o, " sgen="); o = fmt_u(o, settings_gen);
+            o = kv_s(o, " btn_learn=", bind_listen < 0 ? "-" : skeys_name(&bmap[bind_listen]) + 4);
+            o = kv_u(o, " fs_mode=", (uint32_t)sidx(&s_fs_mode));   /* v43: 0 presets 1 scenes 2 stomp */
+            o = kv_u(o, " scene_vals=", (uint32_t)scene_vals);
+            o = kv_u(o, " preset=", (uint32_t)(preset_cur + 1));
+            o = kv_u(o, " pgen=", preset_list_gen);        /* build 131: the preset list / settings changed (#70) */
+            o = kv_u(o, " sgen=", settings_gen);
             o = put(o, p_edited() ? " edited=1" : " edited=0");
-            o = put(o, " enc="); o = fmt_u(o, enc_raw[0]); o = put(o, "/"); o = fmt_u(o, enc_raw[1]);
-            o = put(o, " knob="); o = fmt_u(o, IN.vol_kv < 0 ? 0 : (uint32_t)IN.vol_kv);
+            o = kv_u(o, " enc=", enc_raw[0]); *o++ = '/'; o = fmt_u(o, enc_raw[1]);
+            o = kv_u(o, " knob=", IN.vol_kv < 0 ? 0 : (uint32_t)IN.vol_kv);
             int odt = (int)(od_type + 0.5f), tsel[5] = {odt, eq_t(), (int)(mod_type + 0.5f), (int)(delay_type + 0.5f), (int)(rev_type + 0.5f)};
             static const uint8_t tbase[5] = {0, 20, 30, 50, 70};
             for (unsigned i = 0; i < NKEYS; i++) {
@@ -4800,37 +4800,37 @@ int main(void)
             o = put(o, " pass_ms_max="); o = fmt_ms(o, pass_cyc_max);
             o = put(o, " dma_ms_max="); o = fmt_ms(o, lcd_st.dma_cyc_max);
             o = put(o, " cpu_send_ms_max="); o = fmt_ms(o, lcd_st.cpu_cyc_max);
-            o = put(o, " px_dma="); o = fmt_u(o, lcd_st.dma_px);
-            o = put(o, " px_cpu="); o = fmt_u(o, lcd_st.cpu_px);
-            o = put(o, " draw_waits="); o = fmt_u(o, lcd_st.draw_waits);                 /* v44 */
+            o = kv_u(o, " px_dma=", lcd_st.dma_px);
+            o = kv_u(o, " px_cpu=", lcd_st.cpu_px);
+            o = kv_u(o, " draw_waits=", lcd_st.draw_waits);                 /* v44 */
             o = put(o, " draw_wait_ms_max="); o = fmt_ms(o, lcd_st.draw_wait_cyc_max);
             ui_cyc_max = pass_cyc_max = lcd_st.dma_cyc_max = lcd_st.cpu_cyc_max = lcd_st.draw_wait_cyc_max = 0;
-            o = put(o, " theme="); o = fmt_u(o, (uint32_t)(set_theme + 0.5f));
+            o = kv_u(o, " theme=", (uint32_t)(set_theme + 0.5f));
             {
                 struct usb_audio_stats ua;
                 usb_audio_get_stats(&ua);
-                o = put(o, " ua_rec="); o = fmt_u(o, ua.rec);
-                o = put(o, " ua_play="); o = fmt_u(o, ua.play);
-                o = put(o, " ua_fifo="); o = fmt_u(o, ua.play_fifo);
-                o = put(o, " ua_under="); o = fmt_u(o, ua.underruns);
-                o = put(o, " ua_blocks="); o = fmt_u(o, ua.rec_blocks); *o++ = '/'; o = fmt_u(o, ua.play_blocks);
+                o = kv_u(o, " ua_rec=", ua.rec);
+                o = kv_u(o, " ua_play=", ua.play);
+                o = kv_u(o, " ua_fifo=", ua.play_fifo);
+                o = kv_u(o, " ua_under=", ua.underruns);
+                o = kv_u(o, " ua_blocks=", ua.rec_blocks); *o++ = '/'; o = fmt_u(o, ua.play_blocks);
                 o = put(o, " ua_db="); o = put(o, ua.rec_mute ? "mute" : ""); if (!ua.rec_mute) o = fmt_fix(o, ua.rec_db, 0);
                 *o++ = '/'; o = put(o, ua.play_mute ? "mute" : ""); if (!ua.play_mute) o = fmt_fix(o, ua.play_db, 0);
             }
             {
                 const struct power_status *ps = power_get();
                 o = put(o, " bat="); o = ps->pct < 0 ? put(o, "?") : fmt_u(o, (uint32_t)ps->pct);
-                o = put(o, " bat_now="); o = fmt_u(o, (uint32_t)ps->pct_now);
-                o = put(o, " bat_mv="); o = fmt_u(o, (uint32_t)ps->mv);
+                o = kv_u(o, " bat_now=", (uint32_t)ps->pct_now);
+                o = kv_u(o, " bat_mv=", (uint32_t)ps->mv);
                 o = put(o, " bat_adc="); o = fmt_fix(o, ps->adc10, 1);
                 o = put(o, " bat_raw="); o = fmt_fix(o, ps->raw10, 1);   /* build 129: 12 bits, x10 */
-                o = put(o, " bat_mvf="); o = fmt_u(o, (uint32_t)ps->mv_fine);
-                o = put(o, " vbus="); o = fmt_u(o, ps->vbus);
-                o = put(o, " host="); o = fmt_u(o, ps->host);
-                o = put(o, " charging="); o = fmt_u(o, ps->charging);
-                o = put(o, " paused="); o = fmt_u(o, ps->paused);
-                o = put(o, " gpio2_20="); o = fmt_u(o, ps->gpio2_20);
-                o = put(o, " charge_usb="); o = fmt_u(o, set_charge_usb > 0.5f);
+                o = kv_u(o, " bat_mvf=", (uint32_t)ps->mv_fine);
+                o = kv_u(o, " vbus=", ps->vbus);
+                o = kv_u(o, " host=", ps->host);
+                o = kv_u(o, " charging=", ps->charging);
+                o = kv_u(o, " paused=", ps->paused);
+                o = kv_u(o, " gpio2_20=", ps->gpio2_20);
+                o = kv_u(o, " charge_usb=", set_charge_usb > 0.5f);
             }
             for (int k = 0; k < 4; k++) {                  /* (build 139: nam2= / ir2=, the second Amp's / Cab's, while
                                                               it is in the chain) */
@@ -4842,7 +4842,7 @@ int main(void)
                 else for (const char *q = pk->name; *q; q++) *o++ = *q == ' ' ? '_' : *q;   /* <= 47 */
                 *o = 0;
             }
-            o = put(o, " ir_skip="); o = fmt_u(o, ir_skipped());   /* the IR's leading silence dropped (samples) */
+            o = kv_u(o, " ir_skip=", ir_skipped());        /* the IR's leading silence dropped (samples) */
             o = nz_status(o);                              /* #98: nz= nz_learn= (levels.h) */
             o = put(o, "\r\n");
             if (usb_connected()) usb_write(b);
