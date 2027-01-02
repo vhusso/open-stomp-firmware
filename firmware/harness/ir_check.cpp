@@ -1,4 +1,5 @@
 /* Partitioned IR convolution vs direct convolution (double precision), several IR lengths. */
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdint>
@@ -11,8 +12,9 @@ static float rnd() { rng = rng * 1664525u + 1013904223u; return (float)((rng >> 
 
 static bool check_first_load()
 {
-    float in[IR_BLOCK] = {1.0f}, out[IR_BLOCK] = {};
+    float in[IR_BLOCK] = {1.0f}, out[IR_BLOCK];
     for (int e = 0; e < IR_ENGINES; e++) {
+        std::fill_n(out, IR_BLOCK, -1.0f);
         ir_reset_at(e);                                    // safe before the Cab has any buffers
         ir_process_at(e, in, out, IR_BLOCK);
         if (ir_used_at(e) || memcmp(in, out, sizeof in)) return false;
@@ -25,6 +27,7 @@ static bool check_first_load()
     }
     // Both filters are live. Loading the second must leave the first one's coefficients intact.
     for (int e = 0; e < IR_ENGINES; e++) {
+        std::fill_n(out, IR_BLOCK, -1.0f);
         ir_process_at(e, in, out, IR_BLOCK);
         if (!(fabsf(out[0] - (e ? -0.5f : 0.5f)) < 1e-6f)) return false;
         ir_unload_at(e);
