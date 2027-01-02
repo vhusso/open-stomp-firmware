@@ -630,8 +630,15 @@ struct Hall {                                               /* 8-line FDN: diffu
             z5 += cd_ * (l[5].tapf(L5 + 8.0f * m2.at(i)) - z5);
             z6 += cd_ * (l[6].out() - z6);
             z7 += cd_ * (l[7].out() - z7);
-            float o0 = z0 * g0, o1 = z1 * g1, o2 = z2 * g2, o3 = z3 * g3;
-            float o4 = z4 * g4, o5 = z5 * g5, o6 = z6 * g6, o7 = z7 * g7;
+            auto gain = [](float z, float g) {
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 12
+                return __builtin_assoc_barrier(z * g);
+#else
+                return z * g;
+#endif
+            };
+            float o0 = gain(z0, g0), o1 = gain(z1, g1), o2 = gain(z2, g2), o3 = gain(z3, g3);
+            float o4 = gain(z4, g4), o5 = gain(z5, g5), o6 = gain(z6, g6), o7 = gain(z7, g7);
             /* Hadamard 8 (three butterfly stages, exact s=1,2,4 order), / sqrt(8) */
             float a0 = o0 + o1, a1 = o0 - o1, a2 = o2 + o3, a3 = o2 - o3;
             float a4 = o4 + o5, a5 = o4 - o5, a6 = o6 + o7, a7 = o6 - o7;

@@ -71,8 +71,15 @@ struct Hall : os::Effect<Hall> {
             z5 += cd_ * (fdn.line[5].tapf(L5 + 8.0f * (w2a + w2d * fi)) - z5);
             z6 += cd_ * (fdn.line[6].out() - z6);
             z7 += cd_ * (fdn.line[7].out() - z7);
-            float o0 = z0 * g0, o1 = z1 * g1, o2 = z2 * g2, o3 = z3 * g3;
-            float o4 = z4 * g4, o5 = z5 * g5, o6 = z6 * g6, o7 = z7 * g7;
+            auto gain = [](float z, float g) {
+#if defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 12
+                return __builtin_assoc_barrier(z * g);
+#else
+                return z * g;
+#endif
+            };
+            float o0 = gain(z0, g0), o1 = gain(z1, g1), o2 = gain(z2, g2), o3 = gain(z3, g3);
+            float o4 = gain(z4, g4), o5 = gain(z5, g5), o6 = gain(z6, g6), o7 = gain(z7, g7);
             float a0 = o0 + o1, a1 = o0 - o1, a2 = o2 + o3, a3 = o2 - o3;
             float a4 = o4 + o5, a5 = o4 - o5, a6 = o6 + o7, a7 = o6 - o7;
             float b0 = a0 + a2, b2 = a0 - a2, b1 = a1 + a3, b3 = a1 - a3;

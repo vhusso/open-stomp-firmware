@@ -7,7 +7,7 @@
 #include <stdint.h>
 #include <string.h>
 
-#if defined(__arm__) && !defined(ENG_KIND)
+#if defined(__arm__) && !defined(ENG_KIND) && !defined(OSM_INLINE_MATH)
 #  ifdef __cplusplus
 #    define OSM_INLINE inline __attribute__((noinline))
 #  else
