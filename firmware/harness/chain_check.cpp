@@ -13,6 +13,7 @@
  *     IR and settings; both Amps and both Cabs in one chain, and in the Split's rows, run (no NaN)
  *   - build 163 (#98): Learn Normalize's measurement (no model: 0 dB; pauses left out; before the Output; the second Amp the
  *     same); the Amp's output gain past +12 dB */
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -590,6 +591,182 @@ int main()
         /* a small model (nam_a2.cpp's format): C 2, two layers (k 3, d 1 and 2), a 1-tap head */
         auto put32 = [](std::vector<uint8_t> &b, uint32_t v) { for (int i = 0; i < 4; i++) b.push_back((uint8_t)(v >> 8 * i)); };
         auto putf = [&](std::vector<uint8_t> &b, float f) { uint32_t v; memcpy(&v, &f, 4); put32(b, v); };
+        /* #114: 4-frame batched C=2/4/8 matches scalar evaluation across both engines,
+         * ring wraps, in-place buffers and irregular block sizes (including tails and > MAXB calls). */
+        unsigned rc = 9001;
+        for (int cw : {2, 4, 8}) {
+            const int L = 4, K = 3, HK = 7, N = 513;
+            const uint32_t ds[L] = {1, 3, 8, 17};
+            const float sl[L] = {0.1f, -0.1f, 1.1f, 0.0f};
+            std::vector<uint8_t> b = {'O', 'S', 'N', 'M'};
+            put32(b, 1); put32(b, (uint32_t)cw); put32(b, L); put32(b, HK); putf(b, 0.85f); putf(b, 48000.0f);
+            b.resize(60);
+            for (int l = 0; l < L; l++) { put32(b, K); put32(b, ds[l]); putf(b, sl[l]); }
+            int nw = cw + L * (K * cw * cw + cw + cw + cw * cw + cw) + HK * cw + 1;
+            std::vector<float> wt(nw);
+            for (int j = 0; j < nw; j++) {
+                rc = rc * 1664525u + 1013904223u;
+                wt[j] = ((float)(rc >> 9) / 4194304.0f - 1.0f) * 0.25f;
+                putf(b, wt[j]);
+            }
+            /* independent scalar reference matching nam_a2's per-sample accumulation order */
+            auto scalar_ref = [&](const std::vector<float> &x) {
+                std::vector<std::vector<float>> ring(L);
+                for (int l = 0; l < L; l++) ring[l].assign(((K - 1) * ds[l] + 32) * (size_t)cw, 0.0f);
+                std::vector<uint32_t> wp(L, 0);
+                uint32_t hmask = 7; /* pow2_at_least(HK) - 1 */
+                std::vector<float> hring((hmask + 1) * (size_t)cw, 0.0f), y(x.size());
+                uint32_t t = 0;
+                auto step = [&](float xs) {
+                    std::vector<float> a(cw), hs(cw, 0.0f), z(cw), act(cw);
+                    size_t w = 0;
+                    for (int c = 0; c < cw; c++) a[c] = wt[w++] * xs;
+                    for (int l = 0; l < L; l++) {
+                        uint32_t sc = (uint32_t)ring[l].size(), dc = ds[l] * (uint32_t)cw;
+                        for (int c = 0; c < cw; c++) ring[l][wp[l] + (uint32_t)c] = a[c];
+                        const float *cw_ = &wt[w]; w += (size_t)K * cw * cw;
+                        const float *cb_ = &wt[w]; w += (size_t)cw;
+                        const float *mw_ = &wt[w]; w += (size_t)cw;
+                        const float *l1w = &wt[w]; w += (size_t)cw * cw;
+                        const float *l1b = &wt[w]; w += (size_t)cw;
+                        for (int o = 0; o < cw; o++) z[o] = cb_[o] + mw_[o] * xs;
+                        uint32_t back = (uint32_t)(K - 1) * dc;
+                        uint32_t ic = wp[l] >= back ? wp[l] - back : wp[l] + sc - back;
+                        for (int j = 0; j < K; j++, cw_ += cw * cw) {
+                            for (int o = 0; o < cw; o++) {
+                                float acc = z[o];
+                                for (int i = 0; i < cw; i++) acc += cw_[o * cw + i] * ring[l][ic + (uint32_t)i];
+                                z[o] = acc;
+                            }
+                            ic += dc; if (ic >= sc) ic -= sc;
+                        }
+                        wp[l] += (uint32_t)cw; if (wp[l] >= sc) wp[l] -= sc;
+                        for (int c = 0; c < cw; c++) {
+                            float v = z[c] > 0.0f ? z[c] : sl[l] * z[c];
+                            act[c] = v; hs[c] += v;
+                        }
+                        for (int o = 0; o < cw; o++) {
+                            float acc = a[o] + l1b[o];
+                            for (int i = 0; i < cw; i++) acc += l1w[o * cw + i] * act[i];
+                            a[o] = acc;
+                        }
+                    }
+                    float *hcur = &hring[(t & hmask) * (uint32_t)cw];
+                    for (int c = 0; c < cw; c++) hcur[c] = hs[c];
+                    const float *hw = &wt[w]; w += (size_t)HK * cw;
+                    float acc = wt[w];
+                    for (int j = 0; j < HK; j++, hw += cw) {
+                        const float *h = &hring[((t - (uint32_t)(HK - 1 - j)) & hmask) * (uint32_t)cw];
+                        for (int i = 0; i < cw; i++) acc += hw[i] * h[i];
+                    }
+                    t++;
+                    return 0.85f * acc;
+                };
+                uint32_t rf = 1 + (K - 1) * (ds[0] + ds[1] + ds[2] + ds[3]) + (HK - 1);
+                for (uint32_t i = 0; i < rf; i++) (void)step(0.0f);
+                for (size_t i = 0; i < x.size(); i++) y[i] = step(x[i]);
+                return y;
+            };
+            std::vector<float> sig(in.begin(), in.begin() + N), ref = scalar_ref(sig);
+            bool ok = true;
+            float lo = ref[0], hi = ref[0];
+            for (float v : ref) { if (!std::isfinite(v)) ok = false; lo = std::fmin(lo, v); hi = std::fmax(hi, v); }
+            if (lo == hi) ok = false;
+            const int sizes[] = {1, 7, 31, 32, 33, 64};
+            auto match = [](const std::vector<float> &a, const std::vector<float> &b) {
+#if defined(__clang__)
+                /* Clang defaults to -ffp-contract=on; GCC -std=c++17 is bit-exact. */
+                for (size_t i = 0; i < a.size(); i++)
+                    if (!std::isfinite(a[i]) || !std::isfinite(b[i]) || std::fabs((double)a[i] - b[i]) > 1e-6)
+                        return false;
+                return true;
+#else
+                for (size_t i = 0; i < a.size(); i++)
+                    if (!std::isfinite(a[i]) || !std::isfinite(b[i])) return false;
+                return memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0;
+#endif
+            };
+            for (int e = 0; e < 2; e++) {
+                if (nam_load_at(e, b.data(), b.size())) { ok = false; continue; }
+                std::vector<float> out32(N);
+                for (int i = 0; i < N; i += 32)
+                    nam_process_at(e, &sig[i], &out32[i], std::min(32, N - i));
+                if (!match(out32, ref)) ok = false;
+                nam_reset_at(e);
+                std::vector<float> inpl = sig;
+                for (int i = 0, k = 0; i < N; k++) {
+                    int n = std::min(sizes[k % 6], N - i);
+                    nam_process_at(e, &inpl[i], &inpl[i], n);
+                    i += n;
+                }
+                if (!match(inpl, ref)) ok = false;
+            }
+            check("#114: batched C=2/4/8 matches scalar reference (both engines, wrap, in-place, irregular)", ok, cw);
+        }
+        /* #125: direct C=3 silent reset matches explicit silent prewarm bit for bit across both engines,
+         * head taps, slopes (including 0, -0, <0, 1, >1), k=1/d=4096, signed zeros, NaN purge and irregular chunks. */
+        {
+            unsigned rr = 7331;
+            struct RCase { int L, K, HK; uint32_t d[3]; float slope; bool zero_cb; };
+            const RCase cases[] = {
+                {3, 3,  1, {1, 8, 64},    0.1f, false},
+                {3, 3, 16, {1, 8, 64},    0.0f, true},
+                {3, 3, 32, {1, 8, 64},    1.0f, false},
+                {3, 3,  7, {1, 5, 16},   -0.1f, false},
+                {3, 3,  5, {1, 3, 17},    1.1f, false},
+                {3, 3,  3, {1, 4, 12},   -0.0f, false},
+                {1, 1,  1, {4096, 1, 1},  0.1f, false},
+            };
+            const int chunks[] = {1, 2, 3, 5, 7, 8, 9, 13, 31, 32};
+            bool ok = true;
+            for (const auto &c : cases) {
+                std::vector<uint8_t> b = {'O', 'S', 'N', 'M'};
+                put32(b, 1); put32(b, 3); put32(b, (uint32_t)c.L); put32(b, (uint32_t)c.HK);
+                putf(b, 0.9f); putf(b, 48000.0f);
+                b.resize(60);
+                for (int l = 0; l < c.L; l++) { put32(b, (uint32_t)c.K); put32(b, c.d[l]); putf(b, c.slope); }
+                int nw = 3 + c.L * (c.K * 9 + 18) + c.HK * 3 + 1;
+                for (int j = 0; j < nw; j++) {
+                    rr = rr * 1664525u + 1013904223u;
+                    float w = ((float)(rr >> 9) / 4194304.0f - 1.0f) * 0.25f;
+                    if (j == 0) w = -0.2f; /* ensure negative rech_w -> -0.0f signed-zero path */
+                    if (c.zero_cb && j >= 3 && j < 3 + c.L * (c.K * 9 + 18)) {
+                        int off = (j - 3) % (c.K * 9 + 18);
+                        if (off >= c.K * 9 && off < c.K * 9 + 3) w = 0.0f; /* zero conv_b */
+                    }
+                    putf(b, w);
+                }
+                const int N = 513;
+                for (int e = 0; e < 2; e++) {
+                    if (nam_load_at(e, b.data(), b.size())) { ok = false; continue; }
+                    /* Output right after nam_load_at (which calls nam_reset_at) */
+                    std::vector<float> loaded(in.begin(), in.begin() + N);
+                    nam_process_at(e, loaded.data(), loaded.data(), N);
+                    /* Explicit clear + silent prewarm reference */
+                    nam_clear_at(e);
+                    std::vector<float> silence(nam_rf_at(e), 0.0f);
+                    nam_process_at(e, silence.data(), silence.data(), (int)silence.size());
+                    std::vector<float> ref(in.begin(), in.begin() + N);
+                    nam_process_at(e, ref.data(), ref.data(), N);
+                    float pk = 0.0f;
+                    for (float v : ref) { if (!std::isfinite(v)) ok = false; pk = std::fmax(pk, std::fabs(v)); }
+                    if (pk <= 1e-4f) ok = false;
+                    if (memcmp(loaded.data(), ref.data(), (size_t)N * sizeof(float))) ok = false;
+                    /* Dirty state including NaN before nam_reset_at, then irregular post-reset chunks */
+                    float dirty[8] = {NAN, -1e6f, 1e6f, 0.5f, -0.5f, 1.0f, -1.0f, 0.25f};
+                    nam_process_at(e, dirty, dirty, 8);
+                    nam_reset_at(e);
+                    std::vector<float> got(in.begin(), in.begin() + N);
+                    for (int i = 0, k = 0; i < N; k++) {
+                        int n = std::min(chunks[k % 10], N - i);
+                        nam_process_at(e, &got[i], &got[i], n);
+                        i += n;
+                    }
+                    if (memcmp(got.data(), ref.data(), (size_t)N * sizeof(float))) ok = false;
+                }
+            }
+            check("#125: direct C=3 reset matches silent prewarm bit for bit (both engines, slopes, k=1, NaN, chunks)", ok, 7);
+        }
         std::vector<uint8_t> nm = {'O', 'S', 'N', 'M'};
         const int C = 2, L = 2, K = 3, HK = 1;
         put32(nm, 1); put32(nm, C); put32(nm, L); put32(nm, HK); putf(nm, 1.0f); putf(nm, 48000.0f);
