@@ -11,22 +11,22 @@
 
 #define PC_BLOCK 32
 #define PC_N     64
-#define PC_BINS  33
-
-void os_fft64(float *re, float *im);                       /* in place, radix-2 */
+#define PC_BINS  32               /* bins 0..31 interleaved {re, im}; bin 0 packs {DC, Nyquist} */
 
 struct PConv {
-    float *Hr, *Hi, *Xr, *Xi;     /* [PC_BINS][P] each */
-    float *frame;                 /* PC_N: previous block | current block */
+    float *H, *X;                 /* [PC_BINS][P] complex pairs (2 floats each) */
+    float *prev;                  /* PC_BLOCK: previous block of 32 real samples */
     int P;                        /* partitions room (a power of two: the ring's index mask) */
     int parts;                    /* partitions of the filter */
     int lim;                      /* partitions in use (<= parts) */
     int head, fill;               /* fill: ring entries written since the last reset */
 
-    static uint32_t floats(int P) { return 4u * PC_BINS * (uint32_t)P + PC_N; }
+    static uint32_t floats(int P) { return 4u * PC_BINS * (uint32_t)P + PC_BLOCK; }
     void init(float *mem, int P_);                         /* mem: floats(P_), no filter (parts 0) */
     void set_part(int k, const float *x);                  /* partition k from 32 samples */
     void get_part(int k, float *x) const;                  /* partition k's 32 samples back */
+    void save_part(int k, float *spec) const;              /* partition k's 2 * PC_BINS packed spectrum floats */
+    void load_part(int k, const float *spec);              /* restore partition k's packed spectrum verbatim */
     void reset();                                          /* silence (cheap: the ring is not cleared) */
     void process(const float *in, float *out, int n);      /* n: a multiple of 32; in may be out */
 };

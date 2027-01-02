@@ -56,8 +56,8 @@ struct Slot {
     int32_t type;
     int state, kind;
 };
-/* each slot's arena: the most its kind needs (OD/FX none, Mod 8 KB, Delay 1 MB, Reverb Shimmer's) */
-constexpr uint32_t ARENA_MOD = fxt::Mod::LEN, ARENA_DLY = fxt::Delay::LEN, ARENA_REV = fxe::rev_arena(fxt::REV_SHIMMER);
+/* each slot's arena: the most its kind needs (OD/FX none, Mod 8 KB, Delay 1 MB, Reverb max across all types) */
+constexpr uint32_t ARENA_MOD = fxt::Mod::LEN, ARENA_DLY = fxt::Delay::LEN, ARENA_REV = fxe::rev_arena_max();
 float mod_mem[3][ARENA_MOD], dly_mem[3][ARENA_DLY], rev_mem[2][ARENA_REV];
 Slot slots[FXH_SLOTS];
 float fs_ = 48000.0f;

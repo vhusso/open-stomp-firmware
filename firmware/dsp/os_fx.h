@@ -31,33 +31,42 @@ struct HighPass {
  * identity, then glides to the new settings. The level is ramped per sample. Flat: the cascade is skipped. */
 struct Eq {
     struct S { uint8_t kind; float lh, db, q, mix; };      /* lh: log2 Hz; mix: a cut's crossfade (0 = out) */
+    struct Made { float lh, db, q, thz, tlh; };            /* last built coefs + cached target log2(hz) */
     struct Cut { arm_biquad_cascade_df2T_instance_f32 bq; float coef[5], state[2]; };
     arm_biquad_cascade_df2T_instance_f32 bq;
     float coef[5 * EQ_SECT], state[2 * EQ_SECT];
     Cut cut_f[2];
-    S cur[EQ_SECT], made[EQ_SECT];
+    S cur[EQ_SECT];
+    Made made[EQ_SECT];
     int8_t slot[EQ_SECT];                                  /* cascade section, or cut_f index for a cut */
     int n = 0, np = 0, type = -1;
-    float fs = 48000.0f, lvl = 1.0f;
+    float fs = 48000.0f, edge_hi = 14.54935455f, lvl = 1.0f;
     bool rest = false;                                     /* off and fully flat: nothing to do (v59h) */
 
     static bool is_cut(uint8_t k) { return k == EQB_LCUT || k == EQB_HCUT; }
-    float edge(uint8_t k) const { return k == EQB_LCUT ? 3.32192809f : osm::log2(0.4995f * fs); }
-    static bool same(const S &a, const S &b) { return a.lh == b.lh && a.db == b.db && a.q == b.q; }
-    void make(int i)
+    float edge(uint8_t k) const { return k == EQB_LCUT ? 3.32192809f : edge_hi; }
+    static bool same(const S &a, const Made &b) { return a.lh == b.lh && a.db == b.db && a.q == b.q; }
+    __attribute__((cold, noinline)) void make(int i)
     {
         eq_band b = {cur[i].kind, 0, osm::exp2(cur[i].lh), cur[i].db, cur[i].q};
         eqd_coef(&b, fs, is_cut(cur[i].kind) ? cut_f[slot[i]].coef : coef + 5 * slot[i]);
-        made[i] = cur[i];
+        made[i].lh = cur[i].lh; made[i].db = cur[i].db; made[i].q = cur[i].q;
     }
-    __attribute__((cold)) void adopt(int t, const eq_band *tb, int tn)          /* a new layout, flat */
+    __attribute__((cold, noinline)) void adopt(int t, const eq_band *tb, int tn)   /* a new layout, flat */
     {
         type = t; n = tn; np = 0;
         int nc = 0;
         for (int i = 0; i < n; i++) {
             S &c = cur[i];
             c.kind = tb[i].kind;
-            c.lh = is_cut(c.kind) ? edge(c.kind) : osm::log2(eqd_clamp(tb[i].hz, 10.0f, 0.45f * fs));
+            float hz = eqd_clamp(tb[i].hz, 10.0f, 0.45f * fs);
+            if (is_cut(c.kind)) {
+                c.lh = edge(c.kind);
+                made[i].thz = -1.0f; made[i].tlh = 0.0f;
+            } else {
+                c.lh = osm::log2(hz);
+                made[i].thz = hz; made[i].tlh = c.lh;
+            }
             c.db = 0.0f; c.q = tb[i].q; c.mix = 0.0f;
             slot[i] = (int8_t)(is_cut(c.kind) && nc < 2 ? nc++ : np++);
             make(i);
@@ -69,7 +78,7 @@ struct Eq {
             arm_biquad_cascade_df2T_init_f32(&cut_f[j].bq, 1, cut_f[j].coef, cut_f[j].state);
         }
     }
-    void init(float f) { fs = f; n = 0; np = 0; type = -1; lvl = 1.0f; }
+    void init(float f) { fs = f; edge_hi = osm::log2(0.4995f * f); n = 0; np = 0; type = -1; lvl = 1.0f; rest = false; }
     /* one block's glide: a share k of the way, at most lim */
     static float step(float c, float t, float k, float tol, float lim)
     {
@@ -104,6 +113,7 @@ struct Eq {
         bool flat_t = !on || t != type;                    /* heading for flat (off, or a type change) */
         bool flat_p = true, flat_c = true;
         float dm = (float)len / (0.010f * fs);             /* a cut's crossfade: 10 ms */
+        const float max_cut = 0.4995f * fs, max_pk = 0.45f * fs;
         for (int i = 0; i < n; i++) {
             S &c = cur[i];
             m0[i] = c.mix;
@@ -111,18 +121,27 @@ struct Eq {
                 float e = edge(c.kind);
                 if (!flat_t && !tb[i].off) {
                     if (c.mix < 1.0f) { c.lh = e; c.mix = c.mix + dm > 1.0f ? 1.0f : c.mix + dm; }
-                    else c.lh = step(c.lh, osm::log2(eqd_clamp(tb[i].hz, 10.0f, 0.4995f * fs)), k, 0.002f, 0.02f);
+                    else {
+                        float hz = eqd_clamp(tb[i].hz, 10.0f, max_cut);
+                        float tlh = hz == made[i].thz ? made[i].tlh : (made[i].thz = hz, made[i].tlh = osm::log2(hz));
+                        if (c.lh != tlh) c.lh = step(c.lh, tlh, k, 0.002f, 0.02f);
+                    }
                 } else if (c.lh != e) c.lh = step(c.lh, e, k, 0.002f, 0.02f);
-                else c.mix = c.mix - dm < 0.0f ? 0.0f : c.mix - dm;
+                else if (c.mix > 0.0f) c.mix = c.mix - dm < 0.0f ? 0.0f : c.mix - dm;
                 flat_c = flat_c && c.mix == 0.0f && m0[i] == 0.0f;
             } else {
-                c.db = step(c.db, flat_t ? 0.0f : tb[i].db, k, 0.02f, 0.1f);
+                float tdb = flat_t ? 0.0f : tb[i].db;
+                if (c.db != tdb) c.db = step(c.db, tdb, k, 0.02f, 0.1f);
                 if (!flat_t) {
-                    /* moving a peak by d octaves changes its flanks by about 1.4 Q |dB| d dB: keep that near 0.1 dB */
-                    float g = c.db < 0.0f ? -c.db : c.db, lim = 0.1f / (1.4f * c.q * g + 1e-3f);
-                    lim = lim < 0.003f ? 0.003f : lim > 0.0417f ? 0.0417f : lim;
-                    c.lh = step(c.lh, osm::log2(eqd_clamp(tb[i].hz, 10.0f, 0.45f * fs)), k, 0.002f, lim);
-                    c.q = step(c.q, tb[i].q, k, 0.002f, 0.02f * c.q);
+                    float hz = eqd_clamp(tb[i].hz, 10.0f, max_pk);
+                    float tlh = hz == made[i].thz ? made[i].tlh : (made[i].thz = hz, made[i].tlh = osm::log2(hz));
+                    if (c.lh != tlh) {
+                        /* moving a peak by d octaves changes its flanks by about 1.4 Q |dB| d dB: keep that near 0.1 dB */
+                        float g = c.db < 0.0f ? -c.db : c.db, lim = 0.1f / (1.4f * c.q * g + 1e-3f);
+                        lim = lim < 0.003f ? 0.003f : lim > 0.0417f ? 0.0417f : lim;
+                        c.lh = step(c.lh, tlh, k, 0.002f, lim);
+                    }
+                    if (c.q != tb[i].q) c.q = step(c.q, tb[i].q, k, 0.002f, 0.02f * c.q);
                 }
                 flat_p = flat_p && c.db == 0.0f;
             }
@@ -133,7 +152,8 @@ struct Eq {
         else for (int i = 0; i < 2 * EQ_SECT; i++) state[i] = 0.0f;   /* all identity: skip, start clean later */
         for (int i = 0; i < n; i++) if (cur[i].kind == EQB_HCUT) run_cut(i, x, len, m0[i], cur[i].mix);
         if (t != type && flat_p && flat_c) adopt(t, tb, tn);   /* flat now: swap the layout */
-        float l0 = lvl, l1 = step(lvl, on ? osm::pow10(tl_db * 0.05f) : 1.0f, k, 0.0005f, 1e9f);   /* (ramped per sample) */
+        float tl = !on || tl_db == 0.0f ? 1.0f : osm::pow10(tl_db * 0.05f);
+        float l0 = lvl, l1 = lvl == tl ? tl : step(lvl, tl, k, 0.0005f, 1e9f);   /* (ramped per sample) */
         lvl = l1;
         if (l0 != 1.0f || l1 != 1.0f) {
             float d = (l1 - l0) / (float)len;

@@ -353,7 +353,28 @@ def check(name, cond, detail=""):
     print(f"{'PASS' if cond else 'FAIL'}  {name} {detail}")
 
 
-BUF, BUF2 = 0x20230000, 0x20238000
+BUF, BUF2 = 0x20240000, 0x20248000  # emulator-only scratch, above the 256 KiB OCRAM used by the app
+# Verify all emulator scratch ranges sit in 0x20240000..0x20280000, disjoint from every ELF section and each other.
+_SCRATCH_RANGES = (
+    ("BUF", BUF, 0x8000),
+    ("BUF2", BUF2, 0x6000),
+    ("IN/OL/OR", 0x20250000, 0x400),
+    ("SB", 0x20250400, 0x400),
+    ("DB", 0x20250800, 0x400),
+    ("FR", 0x20250C00, 0x400),
+    ("IOB", 0x20251000, 0x3000),
+)
+_elf_alloc = [(s.name, s["sh_addr"], s["sh_addr"] + s["sh_size"])
+              for s in elf.iter_sections() if (s["sh_flags"] & 0x2) and s["sh_size"]]
+assert sym["__ocram_end"] <= 0x20240000, f"OCRAM grew past 256 KiB: {sym['__ocram_end']:#x}"
+for _nm, _a, _sz in _SCRATCH_RANGES:
+    _b = _a + _sz
+    assert 0x20240000 <= _a < _b <= 0x20280000, f"scratch {_nm} outside emulator-only OCRAM: {_a:#x}..{_b:#x}"
+    for _sn, _sa, _sb in _elf_alloc:
+        assert _b <= _sa or _a >= _sb, f"scratch {_nm} ({_a:#x}..{_b:#x}) overlaps {_sn} ({_sa:#x}..{_sb:#x})"
+for (_n1, _a1, _s1), (_n2, _a2, _s2) in zip(sorted(_SCRATCH_RANGES, key=lambda x: x[1]),
+                                            sorted(_SCRATCH_RANGES, key=lambda x: x[1])[1:]):
+    assert _a1 + _s1 <= _a2, f"scratch ranges overlap: {_n1} and {_n2}"
 LO, HI = 0x00EE0000, 0x01000000
 LO2, HI2 = 0x00200000, 0x00690000                       # v33: slots 11-50, presets 21-100; v38: slots 51-100 (flash.h)
 LO3, HI3 = 0x00700000, 0x00900000                       # v77: installed effect modules (flash.h, fxstore.h)
@@ -608,7 +629,46 @@ if "command" in sym and "accept_upload" in sym:
     m1 = turn(var=1); m2 = turn(grp=2); m3 = turn(grp=1); m4 = turn(grp=0); g5 = rows(4)
     check("app: Variant picks the slot; a new Model keeps the variant's name (md421 -> Ampeg's md421), else its place",
           (m1, m2, m3, m4, g5) == (2, 3, 1, 0, (2, 1)), f"{(m1, m2, m3, m4, g5)}")
-    mu.mem_write(tbl, saved_tbl); wr(pk_nam + PK_USB_LEN, usb_len0); rows(0)
+    # Exercise all four independent pickers (pk_nam, pk_ir, pk_nam2, pk_ir2) with distinct grouped slot tables.
+    # Run pk_groups() for all four first so aliased gof/ghead scratch buffers would clobber earlier pickers.
+    ir_tbl = rd(pk_ir + PK_SLOT)
+    saved_ir_tbl = bytes(mu.mem_read(ir_tbl, SI * 100)); ir_usb_len0 = rd(pk_ir + PK_USB_LEN)
+    for i in range(100):
+        mu.mem_write(ir_tbl + SI * i, struct.pack("<I", 0))
+        mu.mem_write(ir_tbl + SI * i + 16, b"\0" * 48)
+    for i, n in enumerate(["4x12 | sm57", "2x12", "4x12 | r121", "1x12 | r121"]):
+        mu.mem_write(ir_tbl + SI * i, struct.pack("<I", 1))
+        mu.mem_write(ir_tbl + SI * i + 16, n.encode().ljust(48, b"\0"))
+    wr(pk_ir + PK_USB_LEN, 0)
+    pk_nam2, pk_ir2 = sym["pk_nam2"], sym["pk_ir2"]
+    xt11, xt12 = sym["x_type"] + 4 * 11, sym["x_type"] + 4 * 12
+    saved_sel3 = (fl(sym["cab_ir"]), fl(xt11), fl(xt12))
+    fput(sym["amp_model"], 0.0); fput(sym["cab_ir"], 2.0); fput(xt11, 3.0); fput(xt12, 1.0)
+    for pk_ in (pk_nam, pk_ir, pk_nam2, pk_ir2):
+        call("pk_groups", pk_)
+    for pk_ in (pk_nam, pk_ir, pk_nam2, pk_ir2):
+        call("pk_rows_out", pk_)
+    r4a = ((fl(sym["amp_grp"]), fl(sym["amp_var"])), (fl(sym["cab_grp"]), fl(sym["cab_var"])),
+           (fl(sym["amp2_grp"]), fl(sym["amp2_var"])), (fl(sym["cab2_grp"]), fl(sym["cab2_var"])))
+    fput(sym["amp2_grp"], 0.0); call("pk_rows_in", pk_nam2); call("pk_rows_out", pk_nam2)
+    fput(sym["cab2_grp"], 0.0); call("pk_rows_in", pk_ir2); call("pk_rows_out", pk_ir2)
+    fput(sym["cab2_var"], 1.0); call("pk_rows_in", pk_ir2); call("pk_rows_out", pk_ir2)
+    fput(sym["amp_grp"], 2.0); call("pk_rows_in", pk_nam); call("pk_rows_out", pk_nam)
+    fput(sym["cab_var"], 0.0); call("pk_rows_in", pk_ir); call("pk_rows_out", pk_ir)
+    s4b = (fl(sym["amp_model"]), fl(sym["cab_ir"]), fl(xt11), fl(xt12))
+    r4b = ((fl(sym["amp_grp"]), fl(sym["amp_var"])), (fl(sym["cab_grp"]), fl(sym["cab_var"])),
+           (fl(sym["amp2_grp"]), fl(sym["amp2_var"])), (fl(sym["cab2_grp"]), fl(sym["cab2_var"])))
+    check("app: all four amp/cab pickers keep independent model/variant group tables across selection switches",
+          r4a == ((0.0, 0.0), (0.0, 1.0), (2.0, 0.0), (1.0, 0.0))
+          and s4b == (4.0, 0.0, 2.0, 2.0)
+          and r4b == ((2.0, 1.0), (0.0, 0.0), (0.0, 1.0), (0.0, 1.0)),
+          f"{r4a} {s4b} {r4b}")
+    fput(sym["amp_model"], 0.0); fput(sym["cab_ir"], saved_sel3[0])
+    fput(xt11, saved_sel3[1]); fput(xt12, saved_sel3[2])
+    mu.mem_write(ir_tbl, saved_ir_tbl); wr(pk_ir + PK_USB_LEN, ir_usb_len0)
+    mu.mem_write(tbl, saved_tbl); wr(pk_nam + PK_USB_LEN, usb_len0)
+    for pk_ in (pk_nam, pk_ir, pk_nam2, pk_ir2):
+        call("pk_groups", pk_); call("pk_rows_out", pk_)
 
     # 7. presets: save by USB, list, edit + load restores, last-used log, rename, delete, guards
     PBASE, PLOG = 0x00F60000, 0x00F58000
@@ -1117,7 +1177,7 @@ if "command" in sym and "accept_upload" in sym:
     # 8a. crash record: the code in ITCM is compared with the app's copy in flash (0x40000: custom only, v32)
     app = Path(elf_path).with_suffix(".bin").read_bytes()
     flash[0x40000:0x40000 + len(app)] = app
-    FR = 0x2003E000
+    FR = 0x20250C00
     for i, v in enumerate([1, 2, 3, 4, 5, 0x10175, 0xFE72, 0x21000048]):
         wr(FR + 4 * i, v)
     CR = 0x00F5A000
@@ -1189,7 +1249,7 @@ if "command" in sym and "accept_upload" in sym:
         seen["params"] = bytes(uc.mem_read(uc.reg_read(UC_ARM_REG_R3), 1508))   # (sizeof (struct dsp_params), build 139)
         return rf(uc.reg_read(UC_ARM_REG_R0))
     hk = [stub("dsp_process", grab_dsp), stub("usb_audio_record"), stub("usb_audio_play")]
-    IN, OL, OR = 0x2023C000, 0x2023C100, 0x2023C200
+    IN, OL, OR = 0x20250000, 0x20250100, 0x20250200
     sym["proc_fn"] = next(x["st_value"] for x in elf.get_section_by_name(".symtab").iter_symbols()
                           if x.name == "proc" and x["st_info"]["type"] == "STT_FUNC")   # (audio.c has a variable "proc")
     fill = lambda a, v: mu.mem_write(a, struct.pack("<32f", *([v] * 32)))
@@ -1274,7 +1334,7 @@ if "command" in sym and "accept_upload" in sym:
           "after its trim)",
           pv_off == struct.pack("<fI", -4.5, 0) and pv_on == struct.pack("<fI", -4.5, sym["mtr_pk"]) and pk_off == 0.0
           and abs(pk_on - 0.5) < 1e-6, f"{pv_off.hex()} {pv_on.hex()} {pk_off} {pk_on}")
-    SB = 0x2023C400
+    SB = 0x20250400
     sstr = lambda: (call("meters_status", SB), bytes(mu.mem_read(SB, 600)).split(b"\0")[0].decode())[1]
     call("meters_poll", 1000); so0 = sstr()
     wf(sym["s_meters"], 1.0); call("meters_poll", 2000); run(0, 1.0, 1.0, 1.0); call("meters_poll", 2100); so1 = sstr()
@@ -2369,7 +2429,7 @@ if "command" in sym and "accept_upload" in sym:
           b120 == 120.0 and abs(d120 - 120.0) < 1e-3 and tb90 == 667 and abs(own - 100.0) < 1e-3 and tb_own == 667,
           f"{b120} {d120} {tb90} {own} {tb_own}")
     wf_("s_dr_tap", 1.0); call("prefs_apply")
-    DB = 0x2023C400
+    DB = 0x20250800
     call("drums_init", DR); wf(DR + 8, 1.0); call("drums_cmd", DR, 1)
     call("drums_process", DR, DB, 32); call("drums_process", DR, DB, 32)
     pk = max(abs(x) for x in struct.unpack("<32f", bytes(mu.mem_read(DB, 128))))
@@ -4069,7 +4129,7 @@ if "command" in sym and "accept_upload" in sym:
     # drops the entry; both Amps playing the model follow; a double press resets it to 0; a model change or 30 s
     # without playing stops learning
     LVL = 0x00F5C000
-    LRN = sym["_ZN12_GLOBAL__N_1L5learnE"]                # (struct AmpLearn: on, two filters, e_in 36, e_out 40, n 44)
+    LRN = sym["_ZN12_GLOBAL__N_1L5learnE"] if "_ZN12_GLOBAL__N_1L5learnE" in sym else sym["_ZN12_GLOBAL__N_15learnE"]   # (struct AmpLearn: on, two filters, e_in 36, e_out 40, n 44)
     NZ = sym["amp_nz"]
     nd_ = lambda: fl(sym["amp_norm_db"])
     eng_ = lambda: bytes(mu.mem_read(sym["lv_eng"], 1))[0]
@@ -4573,7 +4633,7 @@ if "command" in sym and "accept_upload" in sym:
                        begin=0x600C0000, end=0x600FFFFF)
     sym["app_proc"] = next(x["st_value"] & ~1 for x in elf.get_section_by_name(".symtab").iter_symbols()
                            if x.name == "proc" and x["st_info"]["type"] == "STT_FUNC")   # (main.c's; audio.c has a proc too)
-    IOB = 0x81F00000
+    IOB = 0x20251000
     mu.mem_write(IOB, struct.pack("<32f", *[0.3 * math.sin(0.2 * i) for i in range(32)]))
     ons = ("gate_on", "drive_on", "amp_on", "cab_on", "eq_on", "mod_on", "delay_on", "rev_on")
     was_on = [fl(sym[k]) for k in ons]

@@ -179,21 +179,34 @@ template <int ONLY = -1> struct OdFxT {
         norm(c, (1 - cw) * 0.5f, 1 - cw, (1 - cw) * 0.5f, 1 + alpha, -2 * cw, 1 - alpha);
     }
 
+    static constexpr bool POST0 = ONLY == T_YELLOW_DIST || ONLY == T_RED_DRIVE || ONLY == T_FACE_FUZZ;
+    static constexpr bool POST1 = ONLY == T_BOOST_RC || ONLY == T_BOOST_AC;
+    static constexpr bool POST2 = ONLY == T_CRUNCHER || ONLY == T_ST_DRIVE;
+
     /* coefficients and filter corners for the current knobs */
     __attribute__((cold)) void make()
     {
         configure(ONLY >= 0 ? ONLY : type, sk, cfg);
-        hp_lp.set(cfg.hp_hz, fs);
-        lp_pre.set(cfg.lp_pre_hz > 0.45f * fs ? 0.45f * fs : cfg.lp_pre_hz, fs);
-        if (cfg.lp_pre_hz >= 20000) lp_pre.a = 1;
         lp_fix.set(cfg.lp_fix_hz > 0.45f * fs ? 0.45f * fs : cfg.lp_fix_hz, fs);
         if (cfg.lp_fix_hz >= 20000) lp_fix.a = 1;
-        low_lp.set(120.0f, fs);
-        if (cfg.post == 0) { lowpass(coef, cfg.lp_hz); unity(coef + 5); }
-        else if (cfg.post == 1) { shelf(coef, 100.0f, cfg.bass_db, false); shelf(coef + 5, 3500.0f, cfg.treble_db, true); }
-        else { shelf(coef, 400.0f, -0.5f * cfg.tilt_db, false); shelf(coef + 5, 1500.0f, 0.5f * cfg.tilt_db, true); }
-        k_att = 1.0f - osm::exp2(-1.44269504f / (cfg.att_ms * 0.001f * fs));
-        k_rel = 1.0f - osm::exp2(-1.44269504f / (cfg.rel_ms * 0.001f * fs));
+        if constexpr (!COMP_KNOWN || !IS_COMP) {
+            hp_lp.set(cfg.hp_hz, fs);
+            lp_pre.set(cfg.lp_pre_hz > 0.45f * fs ? 0.45f * fs : cfg.lp_pre_hz, fs);
+            if (cfg.lp_pre_hz >= 20000) lp_pre.a = 1;
+            if constexpr (!COMP_KNOWN || ONLY == T_ST_DRIVE) low_lp.set(120.0f, fs);
+            if constexpr (POST0) { lowpass(coef, cfg.lp_hz); unity(coef + 5); }
+            else if constexpr (POST1) { shelf(coef, 100.0f, cfg.bass_db, false); shelf(coef + 5, 3500.0f, cfg.treble_db, true); }
+            else if constexpr (POST2) { shelf(coef, 400.0f, -0.5f * cfg.tilt_db, false); shelf(coef + 5, 1500.0f, 0.5f * cfg.tilt_db, true); }
+            else {
+                if (cfg.post == 0) { lowpass(coef, cfg.lp_hz); unity(coef + 5); }
+                else if (cfg.post == 1) { shelf(coef, 100.0f, cfg.bass_db, false); shelf(coef + 5, 3500.0f, cfg.treble_db, true); }
+                else { shelf(coef, 400.0f, -0.5f * cfg.tilt_db, false); shelf(coef + 5, 1500.0f, 0.5f * cfg.tilt_db, true); }
+            }
+        }
+        if constexpr (!COMP_KNOWN || IS_COMP) {
+            k_att = 1.0f - osm::exp2(-1.44269504f / (cfg.att_ms * 0.001f * fs));
+            k_rel = 1.0f - osm::exp2(-1.44269504f / (cfg.rel_ms * 0.001f * fs));
+        }
         for (int i = 0; i < 4; i++) made[i] = sk[i];
     }
 
@@ -207,8 +220,10 @@ template <int ONLY = -1> struct OdFxT {
         state[0] = state[1] = state[2] = state[3] = 0;
         env = 0;
         make();
-        arm_biquad_cascade_df2T_init_f32(&bq, 2, coef, state);
-        g = osm::pow10(cfg.gain_db * 0.05f);
+        if constexpr (!COMP_KNOWN || !IS_COMP) {
+            arm_biquad_cascade_df2T_init_f32(&bq, 2, coef, state);
+            g = osm::pow10(cfg.gain_db * 0.05f);
+        }
         out = osm::pow10(cfg.out_db * 0.05f);
     }
 
@@ -216,14 +231,16 @@ template <int ONLY = -1> struct OdFxT {
     void process(int t, const float *k, const float *x, float *y, int n, float k_ctl,
                  arm_fir_interpolate_instance_f32 *up, arm_fir_decimate_instance_f32 *down, float *ubuf)
     {
-        for (int i = 0; i < n; i++) {                     /* the input's peak level, kept whatever the type */
-            float a = x[i] < 0 ? -x[i] : x[i];
-            in_env = a > in_env ? a : in_env * in_rel;
+        if constexpr (!COMP_KNOWN || IS_COMP) {
+            for (int i = 0; i < n; i++) {                 /* the input's peak level, kept for compressor entry */
+                float a = x[i] < 0 ? -x[i] : x[i];
+                in_env = a > in_env ? a : in_env * in_rel;
+            }
         }
         if (t != type) {
             start(t, k);
-            env = in_env;                                 /* a compressor starts at the input's level, not at */
-        }                                                 /* silence (else: a burst of make-up gain) */
+            if constexpr (!COMP_KNOWN || IS_COMP) env = in_env;   /* compressor starts at input level, not silence */
+        }
         bool moved = false;
         for (int i = 0; i < 4; i++) {
             sk[i] += (clamp01(k[i]) - sk[i]) * k_ctl;
@@ -233,7 +250,7 @@ template <int ONLY = -1> struct OdFxT {
         if (moved) make();                                /* (the biquad keeps its state, only coefficients change) */
         float inv = 1.0f / (float)n;
         float o0 = out, o1 = out + (osm::pow10(cfg.out_db * 0.05f) - out) * k_ctl;
-        if (COMP_KNOWN ? IS_COMP : cfg.comp) {
+        auto run_comp = [&]() {
             float thr = cfg.thr_db, kn = cfg.knee_db, slope = 1.0f / cfg.ratio - 1.0f;
             for (int i = 0; i < n; i++) {
                 float a = x[i] < 0 ? -x[i] : x[i];
@@ -246,31 +263,40 @@ template <int ONLY = -1> struct OdFxT {
                 y[i] = v * (o0 + (o1 - o0) * (float)(i + 1) * inv);
             }
             out = o1;
-            return;
+        };
+        auto run_drive = [&]() {
+            float g0 = g, g1 = g + (osm::pow10(cfg.gain_db * 0.05f) - g) * k_ctl;
+            for (int i = 0; i < n; i++) {
+                float v = x[i];
+                v = v - (1.0f - cfg.keep) * hp_lp.tick(v);   /* high-pass that keeps `keep` of the lows */
+                v = lp_pre.tick(v * (g0 + (g1 - g0) * (float)(i + 1) * inv));
+                w[i] = v;
+            }
+            g = g1;
+            arm_fir_interpolate_f32(up, w, ubuf, (uint32_t)n);
+            const float tp = cfg.knee_p, tn = cfg.knee_n, cn = cfg.ceil_n, b = cfg.bias, sb = shape(b, tp, tn, cn);
+            for (int i = 0; i < OS * n; i++) ubuf[i] = shape(ubuf[i] + b, tp, tn, cn) - sb;
+            arm_fir_decimate_f32(down, ubuf, w, (uint32_t)(OS * n));
+            for (int i = 0; i < n; i++) {                 /* DC blocker (asymmetric clipping makes some) */
+                float v = w[i], d = v - dc_x1 + dc_a * dc_y1;
+                dc_x1 = v; dc_y1 = d; w[i] = d;
+            }
+            arm_biquad_cascade_df2T_f32(&bq, w, w, (uint32_t)n);
+            for (int i = 0; i < n; i++) {
+                float v = lp_fix.tick(w[i]);
+                if constexpr (!COMP_KNOWN || ONLY == T_ST_DRIVE)
+                    if (cfg.low_blend > 0) v += cfg.low_blend * low_lp.tick(x[i]);   /* clean lows, same volume */
+                y[i] = v * (o0 + (o1 - o0) * (float)(i + 1) * inv);
+            }
+            out = o1;
+        };
+        if constexpr (COMP_KNOWN) {
+            if constexpr (IS_COMP) { (void)up; (void)down; (void)ubuf; run_comp(); }
+            else run_drive();
+        } else {
+            if (cfg.comp) run_comp();
+            else run_drive();
         }
-        float g0 = g, g1 = g + (osm::pow10(cfg.gain_db * 0.05f) - g) * k_ctl;
-        for (int i = 0; i < n; i++) {
-            float v = x[i];
-            v = v - (1.0f - cfg.keep) * hp_lp.tick(v);   /* high-pass that keeps `keep` of the lows */
-            v = lp_pre.tick(v * (g0 + (g1 - g0) * (float)(i + 1) * inv));
-            w[i] = v;
-        }
-        g = g1;
-        arm_fir_interpolate_f32(up, w, ubuf, (uint32_t)n);
-        const float tp = cfg.knee_p, tn = cfg.knee_n, cn = cfg.ceil_n, b = cfg.bias, sb = shape(b, tp, tn, cn);
-        for (int i = 0; i < OS * n; i++) ubuf[i] = shape(ubuf[i] + b, tp, tn, cn) - sb;
-        arm_fir_decimate_f32(down, ubuf, w, (uint32_t)(OS * n));
-        for (int i = 0; i < n; i++) {                     /* DC blocker (asymmetric clipping makes some) */
-            float v = w[i], d = v - dc_x1 + dc_a * dc_y1;
-            dc_x1 = v; dc_y1 = d; w[i] = d;
-        }
-        arm_biquad_cascade_df2T_f32(&bq, w, w, (uint32_t)n);
-        for (int i = 0; i < n; i++) {
-            float v = lp_fix.tick(w[i]);
-            if (cfg.low_blend > 0) v += cfg.low_blend * low_lp.tick(x[i]);   /* clean lows, same volume */
-            y[i] = v * (o0 + (o1 - o0) * (float)(i + 1) * inv);
-        }
-        out = o1;
     }
 };
 using OdFx = OdFxT<>;

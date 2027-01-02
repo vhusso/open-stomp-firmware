@@ -98,6 +98,26 @@ int main()
         bool kept = ir_used() == 512;
         printf("%s the Length is kept across a load\n", kept ? "PASS" : "FAIL"); fails += !kept;
         ir_set_len(0);
+
+        /* Repeatedly shortening a live Cab must leave the full IR exactly as loaded. */
+        for (int e = 0; e < IR_ENGINES; ++e) {
+            ir_set_len_at(e, 0);
+            if (ir_load_at(e, blob.data(), blob.size())) { printf("FAIL Cab %d load\n", e); fails++; continue; }
+            std::vector<float> impulse(n), before(n);
+            impulse[0] = 1.0f;
+            ir_process_at(e, impulse.data(), before.data(), n);
+            double err0 = 0.0;
+            for (int i = 0; i < n; ++i) err0 = fmax(err0, fabs((double)before[i] - (double)h[i]));
+            for (int j = 0; j < 1000; ++j) {
+                ir_set_len_at(e, 256);
+                ir_set_len_at(e, 0);
+            }
+            ir_reset_at(e);
+            ir_process_at(e, impulse.data(), impulse.data(), n);
+            bool exact = err0 < 1e-5 && !memcmp(before.data(), impulse.data(), n * sizeof(float));
+            printf("%s Cab %d: identical impulse after 1000 Length changes (init err %.2e)\n", exact ? "PASS" : "FAIL", e, err0);
+            fails += !exact;
+        }
     }
     /* in-place processing and unloaded passthrough */
     std::vector<float> a(64), b(64);

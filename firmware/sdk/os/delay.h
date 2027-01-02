@@ -50,7 +50,15 @@ struct DelayLine {
     float out() const { return b[i]; }                            /* written n samples ago */
     void in(float x) { b[i] = x; if (++i >= n) i = 0; }
     float tap(int k) const { int j = i - k; if (j < 0) j += n; return b[j]; }   /* written k samples ago, 1..n */
-    float tapf(float k) const { int ki = (int)k; float f = k - (float)ki; return tap(ki) + (tap(ki + 1) - tap(ki)) * f; }
+    float tapf(float k) const
+    {
+        int ki = (int)k;
+        float f = k - (float)ki;
+        int j1 = i - ki; if (j1 < 0) j1 += n;
+        int j2 = j1 ? j1 - 1 : n - 1;
+        float a = b[j1];
+        return a + (b[j2] - a) * f;
+    }
 };
 
 inline float allpass(DelayLine &d, float x, float g)

@@ -29,6 +29,7 @@
 #include "adc.h"
 #include "volume_curve.h"
 #include "os_dsp.h"
+#define OSM_NOINLINE_MATH 1
 #include "eq_design.h"
 #include "usb_board.h"
 #include "usb_audio.h"
@@ -287,8 +288,8 @@ struct picker {
     /* Model / Variant (v37): slots named "Model | Variant" are grouped; the Amp / Cab page shows a Model list and,
      * when the model has more than one, a Variant list. These are views of *sel (the slot: what presets store). */
     volatile float *gsel, *vsel;                          /* the Model and Variant rows' values */
-    int8_t gof[M_COUNT];                                  /* each entry's model (-1: empty) */
-    int8_t ghead[M_COUNT];                                /* each model's first entry */
+    int8_t *gof;                                          /* each entry's model (-1: empty) */
+    int8_t *ghead;                                        /* each model's first entry */
     int ng, g_seen, v_seen;
     /* build 139: the second Amp's / Cab's picker: its engine (1), and the first's picker, whose slot list and USB entry
      * it shares (copied in by pk_update); it loads only while its block is in the chain (inst) */
@@ -296,18 +297,24 @@ struct picker {
     struct picker *main;
     int inst;
 };
+/* Scratch populated by pk_groups. Avoid keeping four zero-filled copies in the app image. */
+static int8_t model_index[4][M_COUNT] OCRAM_BUF, model_head[4][M_COUNT] OCRAM_BUF;
 static struct slot_info nam_slots[SLOT_COUNT] OCRAM_BUF, ir_slots[SLOT_COUNT] OCRAM_BUF;
 static volatile float amp_grp, amp_var, cab_grp, cab_var;   /* (UI only: not preset keys) */
-static struct picker pk_nam = {.kind = SLOT_KIND_NAM, .sel = &amp_model, .gsel = &amp_grp, .vsel = &amp_var, .usb_image = usb_nam_image,
+static struct picker pk_nam = {.gof = model_index[0], .ghead = model_head[0],
+                               .kind = SLOT_KIND_NAM, .sel = &amp_model, .gsel = &amp_grp, .vsel = &amp_var, .usb_image = usb_nam_image,
                                .usb_cap = NAM_IMAGE_MAX, .usb_label = "USB (empty)", .slot = nam_slots, .loaded = -1};
-static struct picker pk_ir = {.kind = SLOT_KIND_IR, .sel = &cab_ir, .gsel = &cab_grp, .vsel = &cab_var, .usb_image = usb_ir_image,
+static struct picker pk_ir = {.gof = model_index[1], .ghead = model_head[1],
+                              .kind = SLOT_KIND_IR, .sel = &cab_ir, .gsel = &cab_grp, .vsel = &cab_var, .usb_image = usb_ir_image,
                               .usb_cap = IR_IMAGE_MAX, .usb_label = "USB (empty)", .slot = ir_slots, .loaded = -1};
 static volatile float x_type[DSP_NX], xk[DSP_NX][DSP_XK];   /* (v58's copies' values, below) */
 static volatile float amp2_grp, amp2_var, cab2_grp, cab2_var;
-static struct picker pk_nam2 = {.kind = SLOT_KIND_NAM, .sel = &x_type[DSP_AMP2], .gsel = &amp2_grp, .vsel = &amp2_var,
+static struct picker pk_nam2 = {.gof = model_index[2], .ghead = model_head[2],
+                                .kind = SLOT_KIND_NAM, .sel = &x_type[DSP_AMP2], .gsel = &amp2_grp, .vsel = &amp2_var,
                                 .usb_image = usb_nam_image, .usb_cap = NAM_IMAGE_MAX, .usb_label = "USB (empty)",
                                 .slot = nam_slots, .loaded = -1, .eng = 1, .main = &pk_nam, .inst = DSP_X0 + DSP_AMP2};
-static struct picker pk_ir2 = {.kind = SLOT_KIND_IR, .sel = &x_type[DSP_CAB2], .gsel = &cab2_grp, .vsel = &cab2_var,
+static struct picker pk_ir2 = {.gof = model_index[3], .ghead = model_head[3],
+                               .kind = SLOT_KIND_IR, .sel = &x_type[DSP_CAB2], .gsel = &cab2_grp, .vsel = &cab2_var,
                                .usb_image = usb_ir_image, .usb_cap = IR_IMAGE_MAX, .usb_label = "USB (empty)",
                                .slot = ir_slots, .loaded = -1, .eng = 1, .main = &pk_ir, .inst = DSP_X0 + DSP_CAB2};
 static struct picker *last_upload = &pk_nam;              /* what "save N" stores */
@@ -836,24 +843,25 @@ static void proc(const float *in, float *out_l, float *out_r, int n)
             in = tin;
         }
         ovl_guard(chain_len);                              /* v58: (before the switches are read) */
-        struct dsp_params p = {                            /* (the types and their knobs, the chain: below; the fields
-                                                              unused since v34: 0) */
-            .gate_on = gate_on, .gate_thresh_db = gate_thr, .drive_on = drive_on, .drive = drive, .tone = tone, .mix = mix,
-            .amp_on = amp_on, .amp_in_db = amp_in, .amp_out_db = amp_out + amp_norm_db, .amp_light = amp_light_run,
-            .cab_on = cab_on, .cab_level_db = cab_level, .cab_lcut = cab_lcut, .cab_hcut = cab_hcut,
-            .delay_on = delay_on, .delay_ms = delay_time, .eq_on = eq_on, .mod_on = mod_on, .rev_on = rev_on,
-            .od_type = od_type, .level = level * cc_vol * exp_vol, .tap = rec_tap,
-            .out_stereo = two ? 1.0f : 0.0f, .out_r = two ? out_r : 0, .tap_r = two ? rec_tap_r : 0,
-            .tails = (uint8_t)(s_tails + 0.5f), .vol_db = p_vol, .meter = mo ? mtr_pk : 0,   /* (build 92: the preset's
-                                                              volume, the meters) */
-        };
-        for (int b = 0; b < 4; b++)                        /* v77: installed modules' knobs on the main blocks */
+        static struct dsp_params p OCRAM_BUF;              /* static in OCRAM: avoids per-block ~1.5 KB stack zeroing */
+        p.gate_on = gate_on; p.gate_thresh_db = gate_thr;
+        p.drive_on = drive_on; p.drive = drive; p.tone = tone; p.mix = mix;
+        p.amp_on = amp_on; p.amp_in_db = amp_in; p.amp_out_db = amp_out + amp_norm_db; p.amp_light = amp_light_run;
+        p.cab_on = cab_on; p.cab_level_db = cab_level; p.cab_lcut = cab_lcut; p.cab_hcut = cab_hcut;
+        p.delay_on = delay_on; p.delay_ms = delay_time; p.eq_on = eq_on; p.mod_on = mod_on; p.rev_on = rev_on;
+        p.od_type = od_type; p.level = level * cc_vol * exp_vol; p.tap = rec_tap;
+        p.out_stereo = two ? 1.0f : 0.0f; p.out_r = two ? out_r : 0; p.tap_r = two ? rec_tap_r : 0;
+        p.tails = (uint8_t)(s_tails + 0.5f); p.vol_db = p_vol; p.meter = mo ? mtr_pk : 0;
+        for (int b = 0; b < 4; b++)                        /* v77: installed modules' knobs (a module fading out after a
+                                                              type change still reads its own, live) */
             for (int j = 0; j < OSFX_MAX_KNOBS; j++) p.mk[b][j] = mk[b][j];
         if (preset_cut) { p.cut = 1; preset_cut = 0; }     /* v59e: the first block after a preset change */
-        for (int k = 0; k < DSP_BLOCKS; k++) p.order[k] = (int8_t)k;
+        else p.cut = 0;
         int cn = chain_len;                                /* v58: the chain as a list (fixed: the eight) */
         p.chain_n = (int8_t)(cn ? cn : -1);
         for (int k = 0; k < cn; k++) p.chain[k] = chain_list[k];
+        /* every instance, not only chain_list's: during a reorder duck the DSP still runs its old chain, and cut_off()
+         * reads them all */
         for (int b = 0; b < NINST; b++) { p.row[b] = (int8_t)(chain_row[b] + 0.5f); p.st_mono[b] = (int8_t)(st_mono[b] > 0.5f); }
         for (int i = 0; i < DSP_NX; i++) {
             p.x[i].on = x_on[i]; p.x[i].type = x_type[i];
@@ -1902,7 +1910,7 @@ static const uint8_t fsx_kind[] = {1, 1, 4, 4, 5, 5, 6, 6, 7, 8}, fsx_n[] = {2, 
 #define FS_PP         (FS_X0 + (int)sizeof fsx_n)          /* build 117 (#57): Per Preset (fsmap.h) */
 #define FS_LAST       FS_PP
 _Static_assert(FS_PP == 29, "s_fs_r's default is Per Preset");
-static int sidx(volatile float *v);
+__attribute__((noinline)) static int sidx(volatile float *v);
 /* what footswitch side does now, by the mode (a job number as lab_fs's) */
 __attribute__((noipa)) static int fs_job(int side)          /* noipa: tests call it */
 {
@@ -2872,7 +2880,8 @@ static float set_saved[NSKEYS] OCRAM_BUF, set_seen[NSKEYS] OCRAM_BUF, set_defaul
 static uint32_t tap_last = 0x80000000u, tap_beat, tap_iv[3];   /* tap tempo (tap_tempo) */
 static int tap_n;
 
-static int sidx(volatile float *v) { return (int)(*v + 0.5f); }
+/* Reuse the conversion across Settings and the main loop. */
+__attribute__((noinline)) static int sidx(volatile float *v) { return (int)(*v + 0.5f); }
 static int scenes_in_preset(void)                          /* the preset has scenes (saved or being made), or one is in use */
 {
     if (scene_vals || scene_cur) return 1;
@@ -2943,30 +2952,32 @@ static void db_follow(const volatile float *db, float *seen, volatile float *gai
 #define shells_poll() ((void)0)
 #define shells_go(o) ((void)(o))
 #endif
+__attribute__((noinline)) static int setting_on(const volatile float *setting) { return *setting > 0.5f; }
+
 __attribute__((noipa)) static void prefs_apply(void)       /* every main-loop pass: cheap, and the UI copies (tests call it) */
 {
     shells_poll();
     struct ui_prefs p = {
-        .name_size = (uint8_t)sidx(&s_name_size), .tiles = (uint8_t)sidx(&s_tiles), .show_bar = s_bar > 0.5f,
-        .show_dsp = s_dsp > 0.5f, .battery = (uint8_t)sidx(&s_battery), .msg_ticks = msg_ticks_tab[sidx(&s_msg) & 3],
+        .name_size = (uint8_t)sidx(&s_name_size), .tiles = (uint8_t)sidx(&s_tiles), .show_bar = setting_on(&s_bar),
+        .show_dsp = setting_on(&s_dsp), .battery = (uint8_t)sidx(&s_battery), .msg_ticks = msg_ticks_tab[sidx(&s_msg) & 3],
         .accel = (uint8_t)sidx(&s_accel), .hold_move = sidx(&s_hold) > 0, .list_load = (uint8_t)sidx(&s_list_load),
-        .module_toggle = (uint8_t)sidx(&s_module), .wrap = s_wrap > 0.5f, .set_list = sidx(&s_set_order) == 1, .fs = {(uint8_t)fs_job(0), (uint8_t)fs_job(1)},
+        .module_toggle = (uint8_t)sidx(&s_module), .wrap = setting_on(&s_wrap), .set_list = sidx(&s_set_order) == 1, .fs = {(uint8_t)fs_job(0), (uint8_t)fs_job(1)},
         .bpm = (uint16_t)(tap_beat ? 60000u / tap_beat : 0u),
         /* Home's scene boxes: always (Settings), or once the preset has scenes, one is in use, or a footswitch picks them */
         .fs_blk = {(uint8_t)(fs_target(fs_job(0)) + 1), (uint8_t)(fs_target(fs_job(1)) + 1)},   /* build 115 */
         .scene = (uint8_t)(s_show_scn < 0.5f || scene_job(fs_job(0)) || scene_job(fs_job(1))
                            || scenes_in_preset() ? scene_cur + 1 : 0),
-        .fs_mode = (uint8_t)(sidx(&s_fs_mode) + 1), .list_hold = s_list_hold > 0.5f, .fs_tag_bg = fs_tag_rgb(),
-        .edited_word = s_edited_word > 0.5f,
+        .fs_mode = (uint8_t)(sidx(&s_fs_mode) + 1), .list_hold = setting_on(&s_list_hold), .fs_tag_bg = fs_tag_rgb(),
+        .edited_word = setting_on(&s_edited_word),
 #ifdef OPENSTOMP_CUSTOM_HOME
         .live = UI_NEW && s_home > 1.5f, .compare = (uint8_t)cmp_on, .scene_name = scene_label,
-        .ask_edits = s_ask_edits > 0.5f,
+        .ask_edits = setting_on(&s_ask_edits),
 #endif
-        .perf = s_home < 0.5f || s_home > 1.5f, .names = s_tile_names > 0.5f, .load_each = s_turn_load > 0.5f,   /* #79 */
-        .dials = s_dials < 0.5f, .dial_pos = s_dial_pos > 0.5f, .dbl_def = s_dbl_def > 0.5f,                                 /* build 154 */
+        .perf = s_home < 0.5f || s_home > 1.5f, .names = setting_on(&s_tile_names), .load_each = setting_on(&s_turn_load),   /* #79 */
+        .dials = s_dials < 0.5f, .dial_pos = setting_on(&s_dial_pos), .dbl_def = setting_on(&s_dbl_def),                                 /* build 154 */
         .knob_only = (uint8_t)(UI_NEW ? (tiny ? UI_KO_ON | UI_KO_ICON | (sidx(&s_ko_menu) != 1 ? UI_KO_HOLD : 0) : UI_KO_ICON) :
                                tiny ? UI_KO_ON | (sidx(&s_ko_menu) != 2 ? UI_KO_ICON : 0) | (sidx(&s_ko_menu) != 1 ? UI_KO_HOLD : 0)
-                                      | (s_ko_btns > 0.5f ? UI_KO_BTNS : 0) : 0),          /* v62: the Tiny Stomp */
+                                      | (setting_on(&s_ko_btns) ? UI_KO_BTNS : 0) : 0),          /* v62: the Tiny Stomp */
     };
     for (int s = 0; s < 2; s++) p.fs_txt[s] = fsm_bar(s, fs_job(s) == FS_PP, &p.fs_st[s]);   /* build 117 (#57) */
     ui_set_prefs(&p);
@@ -2974,19 +2985,19 @@ __attribute__((noipa)) static void prefs_apply(void)       /* every main-loop pa
     db_follow(&s_in_trim, &t_in, &in_gain);
     db_follow(&s_rec_db, &t_rec, &rec_gain);
     db_follow(&s_loop_level, &t_loop, &loop_gain);
-    LP.after_rec_dub = s_loop_after > 0.5f;
+    LP.after_rec_dub = setting_on(&s_loop_after);
     LP.stop_mode = sidx(&s_loop_stop);                     /* build 140 */
     LP.fb = loop_decay_tab[sidx(&s_loop_decay) % 5];
-    LP.max_slots = s_loop_undo > 0.5f ? 2 : (int)LOOP_SLOTS;
-    LP.thresh = s_loop_auto > 0.5f ? LOOP_THRESH : 0.0f;
-    LP.rev = s_loop_rev > 0.5f; LP.half = s_loop_half > 0.5f;
+    LP.max_slots = setting_on(&s_loop_undo) ? 2 : (int)LOOP_SLOTS;
+    LP.thresh = setting_on(&s_loop_auto) ? LOOP_THRESH : 0.0f;
+    LP.rev = setting_on(&s_loop_rev); LP.half = setting_on(&s_loop_half);
     db_follow(&s_dr_level, &t_dr, &dr_gain);               /* v51: the drums */
     DR.pat = sidx(&s_dr_pat);
     /* one tempo, when Tempo follows tap: a tap (or MIDI clock) moves the Tempo setting; the setting moved (Settings,
      * USB) moves the tap tempo (not the delay's time: that is the preset's until the next tap) */
     static uint32_t t_tap;
     static float t_bpm = -1.0f;
-    int follow = s_dr_tap > 0.5f;
+    int follow = setting_on(&s_dr_tap);
     if (t_bpm < 0.0f) { t_bpm = s_dr_bpm; t_tap = tap_beat; }   /* (the first pass: as loaded, no change) */
     if (tap_beat != t_tap) {
         t_tap = tap_beat;
@@ -3004,9 +3015,9 @@ __attribute__((noipa)) static void prefs_apply(void)       /* every main-loop pa
     float bpm = follow && tap_beat ? 60000.0f / (float)tap_beat : s_dr_bpm;
     DR.bpm = bpm < 40.0f ? 40.0f : bpm > 240.0f ? 240.0f : bpm;   /* (as the setting: what plays is what shows) */
     rec_src = sidx(&s_rec_src);
-    out_st = s_out_stereo > 0.5f;
-    monitor = s_monitor > 0.5f ? 1.0f : 0.0f;
-    in_flat = s_in_flat > 0.5f ? 1.0f : 0.0f;
+    out_st = setting_on(&s_out_stereo);
+    monitor = setting_on(&s_monitor) ? 1.0f : 0.0f;
+    in_flat = setting_on(&s_in_flat) ? 1.0f : 0.0f;
     play_gain = s_play;
     gtr_gain = s_mix_gtr <= -39.5f ? 0.0f : db_gain(s_mix_gtr);   /* build 92 (#19): the Mixer's Guitar (-40: Off) */
 }
