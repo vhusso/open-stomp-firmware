@@ -1,6 +1,5 @@
 /* The SDK effects next to the firmware's own, compiled for the pedal (the firmware's flags) and timed by
  * tests/sdk_cost.py in the emulator: one block of each, the same input and knobs. */
-#define OSM_INLINE_MATH 1   /* match standalone .osfx modules' inlined math */
 #include "fx_types.h"
 #include "od_fx.h"
 #include "os4_fir.h"

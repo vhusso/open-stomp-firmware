@@ -365,7 +365,7 @@ extern "C" __attribute__((cold)) int ir_load_at(int en, const void *blob, size_t
 }
 
 /* Cheap enough for the audio interrupt: the ring is not cleared, only entries written since are used. */
-extern "C" void ir_reset_at(int en) { CabE &c = ce_[en]; if (c.cab.H) c.cab.reset(); }
+extern "C" void ir_reset_at(int en) { CabE &c = ce_[en]; if (c.loaded) c.cab.reset(); }
 extern "C" void ir_unload_at(int en) { ce_[en].loaded = 0; }
 extern "C" int ir_loaded_at(int en) { return ce_[en].loaded; }
 extern "C" uint32_t ir_length_at(int en) { return ce_[en].loaded ? ce_[en].length : 0; }

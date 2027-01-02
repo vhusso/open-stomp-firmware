@@ -1,7 +1,6 @@
 /* The effect engines compiled in (fx_host.h): the desktop builds (harness, the browser's simulator), and the QEMU
  * check that compares them with the modules (harness/qemu_fxdsp). An engine asked for is made in its slot's memory
  * and started at the start of the next block (fxh_tick), as the pedal's main loop would have loaded it. */
-#define OSM_INLINE_MATH 1   /* match standalone .osfx modules' inlined math rounding */
 #include "fx_host.h"
 #include "fx_engine.h"
 #include <new>

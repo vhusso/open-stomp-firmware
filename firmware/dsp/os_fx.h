@@ -40,7 +40,7 @@ struct Eq {
     Made made[EQ_SECT];
     int8_t slot[EQ_SECT];                                  /* cascade section, or cut_f index for a cut */
     int n = 0, np = 0, type = -1;
-    float fs = 48000.0f, edge_hi = 0.0f, lvl = 1.0f;
+    float fs = 48000.0f, edge_hi = 14.54935455f, lvl = 1.0f;
     bool rest = false;                                     /* off and fully flat: nothing to do (v59h) */
 
     static bool is_cut(uint8_t k) { return k == EQB_LCUT || k == EQB_HCUT; }

@@ -19,6 +19,7 @@
  * Tracking, tuner_poll: the note changes only past +-60 cents (two analyses in a row) or at once after a new attack;
  * the median of the last three estimates; the cents glide (a ~25 ms time constant; a jump of more than 8 cents is
  * taken at once); after the signal stops the reading is held for HOLD_S (dimmed by the screen), then cleared. */
+#define OSM_NOINLINE_MATH 1                        /* main-loop analysis only: keep ITCM compact */
 #include "tuner.h"
 #include "os_math.h"
 

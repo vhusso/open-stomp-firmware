@@ -5,6 +5,7 @@
  *        fx_engine.h, one engine per type, in the host's slots (fx_host.h: modules on the pedal). The eight blocks between the DC block and the level run in dsp_params.order
  *        (default as listed); a change of order switches at the bottom of an 8 ms linear duck.
  * Libraries: CMSIS-DSP (FIR interpolate/decimate, biquad), DaisySP (DcBlock). */
+#define OSM_NOINLINE_MATH 1                        /* control-rate math only: share one copy per TU in ITCM */
 #include "os_dsp.h"
 #include "os_math.h"
 #include "arm_math.h"

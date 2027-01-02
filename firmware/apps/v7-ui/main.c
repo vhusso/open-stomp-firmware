@@ -29,6 +29,7 @@
 #include "adc.h"
 #include "volume_curve.h"
 #include "os_dsp.h"
+#define OSM_NOINLINE_MATH 1
 #include "eq_design.h"
 #include "usb_board.h"
 #include "usb_audio.h"
