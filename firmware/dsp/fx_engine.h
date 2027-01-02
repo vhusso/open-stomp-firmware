@@ -149,25 +149,34 @@ inline float glide(float cur, float target, float k) { return cur + (target - cu
  * comes in from the clean signal (8 ms), as a type change always did, after running unheard for 25 ms: its filters,
  * oversampler and the input's peak level (where a compressor starts) settle first, as they had in the one shared
  * drive state the types used to have. */
+struct EmptyState {};
+template <bool B, typename A, typename C> struct CondT { using type = A; };
+template <typename A, typename C> struct CondT<false, A, C> { using type = C; };
+
 template <int T> struct OdE {
     static constexpr int KIND = K_OD, NK = 4;
     static constexpr bool STEREO = false;
     static constexpr uint32_t ARENA = 0;
+    static constexpr bool IS_DRIVE0 = T == odfx::T_DRIVE;
+    static constexpr bool IS_COMP = T == odfx::T_RED_COMP || T == odfx::T_RS_COMP;
+    static constexpr bool NEED_OVS = !IS_COMP;
     float fs = 48000.0f;
-    Oversampler ovs;
-    Tone tone;
-    odfx::OdFxT<T == odfx::T_DRIVE ? -1 : T> od;
+    typename CondT<NEED_OVS, Oversampler, EmptyState>::type ovs;
+    typename CondT<IS_DRIVE0, Tone, EmptyState>::type tone;
+    typename CondT<!IS_DRIVE0, odfx::OdFxT<T>, EmptyState>::type od;
     float s_drive_gain = 1, s_comp = 1, s_mix = 1, s_bypass = 0, s_tone = 1, s_fade = 0;
     bool first = true;
     int warm = 0;                                          /* samples still to run unheard */
-    float wet[MAXB], dry[MAXB], ob[MAXB], up[OS * MAXB];
+    float dry[MAXB], ob[MAXB];
+    typename CondT<IS_DRIVE0, float[MAXB], EmptyState>::type wet;
+    typename CondT<NEED_OVS, float[OS * MAXB], EmptyState>::type up;
 
     bool start(float *, float f)
     {
         fs = f;
-        ovs.init(MAXB);
-        tone.init(f);
-        od.init(f);
+        if constexpr (NEED_OVS) ovs.init(MAXB);
+        if constexpr (IS_DRIVE0) tone.init(f);
+        else od.init(f);
         s_drive_gain = 1.0f; s_comp = 1.0f; s_mix = 1.0f; s_bypass = 0.0f; s_tone = 1.0f; s_fade = 0.0f;
         first = true;
         warm = (int)(0.025f * f);
@@ -181,7 +190,7 @@ template <int T> struct OdE {
         if ((fl & F_CUT) && !on) s_bypass = 1.0f;
         float t_byp = on ? 0.0f : 1.0f;
         float g0 = 0, g1 = 0, c0 = 0, c1 = 0, m0 = 0, m1 = 0;
-        if (T == odfx::T_DRIVE) {
+        if constexpr (IS_DRIVE0) {
             float drive = k[0] < 0 ? 0 : k[0] > 1 ? 1 : k[0];
             float t_gain = osm::pow10(2.0f * drive);       /* 0..40 dB */
             float t_comp = osm::pow10(-0.8f * drive);      /* = t_gain^-0.4: rough loudness compensation */
@@ -194,13 +203,14 @@ template <int T> struct OdE {
         }
         float b0 = s_bypass, b1 = glide(b0, t_byp, kb);
         if (t_byp >= 1.0f && b0 >= 0.9999f) {              /* off and faded out: the signal as it is */
-            s_drive_gain = g1; s_comp = c1; s_mix = m1; s_bypass = 1.0f;
+            if constexpr (IS_DRIVE0) { s_drive_gain = g1; s_comp = c1; s_mix = m1; }
+            s_bypass = 1.0f;
             return;
         }
         for (int i = 0; i < n; i++) dry[i] = x[i];
         float step = (float)n / fs / 0.008f, f0 = s_fade, f1 = f0 + step > 1.0f ? 1.0f : f0 + step;
         if (warm > 0) { warm -= n; f1 = 0.0f; }            /* (settling: unheard) */
-        if (T == odfx::T_DRIVE) {
+        if constexpr (IS_DRIVE0) {
             for (int i = 0; i < n; i++) wet[i] = x[i] * (g0 + (g1 - g0) * (float)(i + 1) * inv);
             arm_fir_interpolate_f32(&ovs.up, wet, up, (uint32_t)n);                 /* drive at 4x */
             for (int i = 0; i < OS * n; i++) up[i] = softclip(up[i] + BIAS) - BIAS_OUT;
@@ -211,6 +221,8 @@ template <int T> struct OdE {
                 float cc = c0 + (c1 - c0) * f, m = m0 + (m1 - m0) * f;
                 ob[i] = dry[i] * (1.0f - m) + wet[i] * cc * m;
             }
+        } else if constexpr (IS_COMP) {
+            od.process(T, k, dry, ob, n, kc, nullptr, nullptr, nullptr);
         } else {
             od.process(T, k, dry, ob, n, kc, &ovs.up, &ovs.down, up);
         }
@@ -221,7 +233,8 @@ template <int T> struct OdE {
             if (fading) processed = dry[i] + (processed - dry[i]) * (f0 + (f1 - f0) * f);
             x[i] = processed * (1.0f - b) + dry[i] * b;
         }
-        s_drive_gain = g1; s_comp = c1; s_mix = m1; s_bypass = b1;
+        if constexpr (IS_DRIVE0) { s_drive_gain = g1; s_comp = c1; s_mix = m1; }
+        s_bypass = b1;
         s_fade = f1;
     }
 };
