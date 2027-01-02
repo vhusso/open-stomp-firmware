@@ -169,13 +169,16 @@ int main()
     /* 4: the reverb arena */
     {
         int most = 0;
+        bool exact = true;
         for (int t = 0; t < fxt::REV_TYPES; t++) {
             init_all();
             float x[32] = {0}, k[4] = {0.5f, 10, 0.5f, 0.3f};
             rev.process(x, 32, true, t, k, KC);
+            exact = exact && rev.used == (int)fxt::rev_arena(t);
             most = most > rev.used ? most : rev.used;
         }
-        check(most <= fxt::ARENA, "reverb arena: the largest type fits (floats used)", most);
+        check(exact, "reverb arena: every type's declared size matches actual floats used", most);
+        check(most == fxt::ARENA, "reverb arena: ARENA equals the largest type's exact usage (floats)", most);
     }
 
     /* 5: type 0s sound like v33's */

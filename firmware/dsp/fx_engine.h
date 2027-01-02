@@ -61,16 +61,8 @@ template <int T> struct DlyE {
 };
 
 /* ---- Reverb: its arena, the type's lines only ------------------------------------------------------------------- */
-constexpr int scx(int n) { return (int)((float)n * fxt::S48 + 0.5f); }          /* = fxt::sc, at compile time */
-constexpr uint32_t rev_arena(int t)
-{
-    return t == fxt::REV_HALL ? 4800 + (229 + 173 + 613 + 449) + (1601 + 1867 + 2053 + 2251 + 2399 + 2617 + 2789 + 3011) + 8 * 24
-         : t == fxt::REV_PLATE || t == fxt::REV_SHIMMER
-             ? 4800 + scx(142) + scx(107) + scx(379) + scx(277) + scx(672) + 64 + scx(4453) + scx(1800) + scx(3720)
-               + scx(908) + 64 + scx(4217) + scx(2656) + scx(3163) + (t == fxt::REV_SHIMMER ? 4096 : 0)
-         : t == fxt::REV_SPRING ? 2017 + 16 + 1531
-         : (1215 + 1293 + 1390 + 1476 + 1548 + 1623 + 1695 + 1760) + 2 * (605 + 480 + 371 + 245) + 4 * fxt::Room::SPREAD;
-}
+constexpr uint32_t rev_arena(int t) { return fxt::rev_arena(t); }
+constexpr uint32_t rev_arena_max() { return fxt::rev_arena_max(); }
 template <int T> struct RevE {
     static constexpr int KIND = K_REV, NK = fxt::REV_K;
     static constexpr bool STEREO = true;
@@ -80,8 +72,8 @@ template <int T> struct RevE {
     {
         static const float zero[fxt::REV_K] = {0, 0, 0, 0};
         r.init(a, fs, (int)ARENA);
-        r.reset(T, zero);                                  /* (to measure it: what it carves must fit) */
-        bool fits = r.used <= (int)ARENA;
+        r.reset(T, zero);                                  /* (to measure it: what it carves must match) */
+        bool fits = r.used == (int)ARENA;
         r.type = -1;                                       /* (its first block starts it, with its knobs) */
         return fits;
     }

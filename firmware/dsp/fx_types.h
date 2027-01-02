@@ -788,8 +788,24 @@ struct Spring {                                             /* chirp allpasses i
     }
 };
 
-/* arena (floats) each type needs, at most */
-constexpr int ARENA = 46000;                                /* Shimmer, the largest: ~45.5k (harness/fx_check checks) */
+/* exact arena (floats) each reverb type carves, and the largest across all types */
+constexpr uint32_t rev_arena(int t)
+{
+    return t == REV_HALL ? 4800u + (229u + 173u + 613u + 449u) + (1601u + 1867u + 2053u + 2251u + 2399u + 2617u + 2789u + 3011u) + 2u * Hall::MODX
+         : t == REV_PLATE || t == REV_SHIMMER
+             ? (t == REV_SHIMMER ? 4096u : 4800u)
+               + (uint32_t)(sc(142) + sc(107) + sc(379) + sc(277) + sc(672) + 64 + sc(4453) + sc(1800) + sc(3720)
+               + sc(908) + 64 + sc(4217) + sc(2656) + sc(3163))
+         : t == REV_SPRING ? 2017u + 16u + 1531u
+         : (1215u + 1293u + 1390u + 1476u + 1548u + 1623u + 1695u + 1760u) + 2u * (605u + 480u + 371u + 245u) + 4u * Room::SPREAD;
+}
+constexpr uint32_t rev_arena_max()
+{
+    uint32_t m = 0;
+    for (int t = 0; t < REV_TYPES; t++) { uint32_t n = rev_arena(t); if (n > m) m = n; }
+    return m;
+}
+constexpr int ARENA = (int)rev_arena_max();                 /* largest across all types (Plate: 41,207; fx_check verifies exact) */
 
 template <int ONLY = -1> struct RevT {
     float *arena = nullptr;
