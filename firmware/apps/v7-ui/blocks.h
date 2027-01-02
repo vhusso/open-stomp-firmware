@@ -76,7 +76,7 @@ static const struct ui_param cab_params[] = {
     {"High cut", &cab_hcut, 1000, 20000, 0.06f, UI_HCUT, 0, 0},
 };
 /* v37: Model (then Variant, when the model has more than one) instead of the slot list (main.c "Model / Variant") */
-static struct ui_param amp_rows[7], cab_rows[6];
+static struct ui_param amp_rows[7] OCRAM_BUF, cab_rows[6] OCRAM_BUF;
 static const struct ui_param *pk_rows(const struct picker *pk, struct ui_param *r, const char *mname,
                                       const char *(*ml)(int), const char *(*vl)(int), const struct ui_param *rest, int nrest,
                                       uint8_t *n)

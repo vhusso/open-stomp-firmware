@@ -329,7 +329,7 @@ static char *fmt_u(char *o, uint32_t v);
 /* "12 name" or "12 (empty)", made when asked (a few rotating buffers: callers copy it before the next ones) */
 static const char *slot_label(const struct picker *pk, int i)
 {
-    static char buf[4][56];
+    static char buf[4][56] OCRAM_BUF;
     static unsigned k;
     char *b = buf[k++ & 3], *o = fmt_u(b, (uint32_t)i + 1);
     *o++ = ' ';
@@ -501,7 +501,7 @@ __attribute__((noipa)) static void pk_rows_out(struct picker *pk)   /* the slot 
     *pk->gsel = (float)g; *pk->vsel = (float)v;
     pk->g_seen = g; pk->v_seen = v;
 }
-static char *lab_buf(void) { static char b[4][48]; static unsigned k; return b[k++ & 3]; }
+static char *lab_buf(void) { static char b[4][48] OCRAM_BUF; static unsigned k; return b[k++ & 3]; }
 static const char *pk_model_label(const struct picker *pk, int g)
 {
     if (pk->ng == 0) return "None";
