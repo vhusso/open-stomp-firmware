@@ -120,24 +120,33 @@ In the tuner, a loop after the effects keeps playing; a loop before the effects 
 
 ## Drums
 
-A drum machine with synthesised kick, snare, hi-hats and rim, mixed into the outputs.
+A drum machine with kick, snare, closed and open hi-hats, and rim, mixed into the outputs. It uses a built-in
+synthesised kit (**Synth**) by default, and can also play up to 16 uploaded sample kits (`.oskit` files) stored in
+the shared flash pool.
 
 **Getting to it.** Press **Delay + Reverb** together: the **Drums** page opens. Press them again there (or press the
 knob on the card) to start or stop. The page shows the pattern as a grid with the step playing lit. Rows:
-**Pattern**, **Tempo**, **Level**, **Tempo follows tap** and **Start on opening** (off by default: on, the drums
-start as the page opens). These are the drums' settings: Settings has no Drums card. **Settings > Knob and Buttons**
-has the button pair's: **Delay + Reverb: Drums Page** (off: the pair starts and stops the drums directly, with no
-page) and **Delay + Reverb Buttons** (**Blocks only**: no drums combination).
+**Pattern**, **Kit**, **Tempo**, **Level**, **Tempo follows tap** and **Start on opening** (off by default: on, the
+drums start as the page opens). These are the drums' settings: Settings has no Drums card. **Settings > Knob and
+Buttons** has the button pair's: **Delay + Reverb: Drums Page** (off: the pair starts and stops the drums directly,
+with no page) and **Delay + Reverb Buttons** (**Blocks only**: no drums combination).
 
 **Patterns:** Metronome, Rock (default), Rock 16ths, Pop, Half-time, Funk, Disco, Hip-hop, Metal, Shuffle, Blues 12/8,
 Waltz, Country, Reggae, Bossa nova.
 
 ![The Drums page playing Rock](images/drums.png) ![Blues 12/8](images/drums-blues.png)
 
+- **Kit**: **Synth** (default) or slots 1 to 16. Empty slots show `(empty)` and keep playing **Synth** without
+  interrupting audio.
 - **Tempo**: 40 to 240 BPM (default 100).
 - **Level**: -24 to +6 dB (default -6 dB), times the master volume.
 - **Tempo follows tap** (on by default): one tempo shared with tap tempo and MIDI clock. A tap changes the drum tempo;
   changing the drum tempo changes the tap tempo, and the Delays on Sync: Tempo follow it.
+
+**Sample kits (`.oskit`).** Use `tools/kit2os.py` to convert 5 drum samples (WAV, FLAC/OGG with `soundfile`, a folder,
+or a Hydrogen `.h2drumkit`) into a mono 48 kHz 16-bit `.oskit` file (up to 65,400 samples / 130,944 bytes across the
+5 voices). Upload, list, select, and delete kits over USB with `kitput <slot> <len> <crc32>`, `kitlist`,
+`dr_kit <0..16>`, and `kitdel <slot>` (`analysis/sample-drums.md`).
 
 The drums are not recorded by the looper or into USB recording. In the tuner they keep playing with your dry
 signal; with the tuner's output muted they are silent too. While they play, the status bar shows the tempo and a dot

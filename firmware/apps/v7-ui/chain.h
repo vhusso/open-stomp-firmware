@@ -113,7 +113,7 @@ static const struct ui_param cab2_params[] = {
     {"Low cut", &xk[DSP_CAB2][1], 20, 1000, 0.06f, UI_LCUT, 0, 0},
     {"High cut", &xk[DSP_CAB2][2], 1000, 20000, 0.06f, UI_HCUT, 0, 0},
 };
-static struct ui_param amp2_rows[7], cab2_rows[6];
+static struct ui_param amp2_rows[7] OCRAM_BUF, cab2_rows[6] OCRAM_BUF;
 static const struct ui_param *amp2_variant(uint8_t *n)
 {
     int e = !light_loaded_at(1);

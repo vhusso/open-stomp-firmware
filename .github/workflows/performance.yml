@@ -1,0 +1,46 @@
+name: Firmware performance
+
+on:
+  workflow_dispatch:
+    inputs:
+      baseline:
+        description: Baseline commit or remote branch
+        required: true
+        default: origin/main
+      full:
+        description: Include long streams, additional models and block sizes
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: cachix/install-nix-action@v31
+      - name: Measure both commits in the same shell
+        env:
+          BASELINE: ${{ inputs.baseline }}
+          FULL: ${{ inputs.full }}
+        run: |
+          mode=()
+          if [[ "$FULL" == true ]]; then mode+=(--full); fi
+          nix develop ./firmware -c python3 -I tests/perf/run.py --base="$BASELINE" --output results "${mode[@]}"
+      - name: Check regression detection
+        run: nix develop ./firmware -c python3 -I tests/perf/test_policy.py results/baseline.json
+      - name: Show comparison
+        if: always() && hashFiles('results/comparison.md') != ''
+        run: cat results/comparison.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: performance
+          path: results/
+          if-no-files-found: warn

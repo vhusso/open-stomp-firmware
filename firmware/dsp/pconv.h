@@ -23,7 +23,7 @@ struct PConv {
     int lim;                      /* partitions in use (<= parts) */
     int head, fill;               /* fill: ring entries written since the last reset */
 
-    static uint32_t floats(int P) { return 4u * PC_BINS * (uint32_t)P + PC_N; }
+    static constexpr uint32_t floats(int P) { return 4u * PC_BINS * (uint32_t)P + PC_N; }
     void init(float *mem, int P_);                         /* mem: floats(P_), no filter (parts 0) */
     void set_part(int k, const float *x);                  /* partition k from 32 samples */
     void get_part(int k, float *x) const;                  /* partition k's 32 samples back */

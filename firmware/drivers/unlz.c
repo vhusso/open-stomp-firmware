@@ -1,5 +1,6 @@
-/* A raw LZMA stream with lc 0, lp 1, pb 1 (tools/fxmods.py lz(), tools/fontpack.py), unpacked: the built-in effects
- * and the fonts, once at start-up. Every read, copy and write is bounded; the callers check what came out. */
+/* Raw LZMA. Code uses lc=0 lp=1 pb=1 (tools/fxmods.py), fonts use lc=1 lp=0 pb=0 (tools/fontpack.py).
+ * Both profiles need two literal contexts, so the shared probability table stays the same size.
+ * Every read, copy and write is bounded. The callers check what came out. */
 #include "unlz.h"
 #if defined(__arm__) && !defined(FXMODS_NO_COLD)   /* (harness/qemu_fxdsp has no such section) */
 #define LZ_COLD __attribute__((section(".res.code"), noinline))
@@ -43,7 +44,7 @@ LZ_COLD static uint32_t lz_length(struct lz_rc *r, struct lz_len *l, uint32_t ps
     if (!lz_bit(r, &l->choice2)) return 10u + lz_tree(r, l->mid[ps], 3);
     return 18u + lz_tree(r, l->high, 8);
 }
-LZ_COLD uint32_t unlz(const uint8_t *s, uint32_t zn, uint8_t *d, uint32_t n)
+LZ_COLD uint32_t unlz(const uint8_t *s, uint32_t zn, uint8_t *d, uint32_t n, enum unlz_profile profile)
 {
     struct lz_rc r = {s + 5, s + zn, 0xFFFFFFFFu, 0};
     if (zn < 5) return 0;
@@ -51,9 +52,11 @@ LZ_COLD uint32_t unlz(const uint8_t *s, uint32_t zn, uint8_t *d, uint32_t n)
     for (uint32_t i = 0; i < sizeof lzp / 2; i++) ((uint16_t *)&lzp)[i] = 1024;
     uint32_t o = 0, st = 0, rep[4] = {0, 0, 0, 0};         /* rep: the last distances - 1 */
     while (o < n) {
-        uint32_t ps = o & 1u, len;
+        uint32_t ps = profile == UNLZ_CODE ? o & 1u : 0, len;
         if (!lz_bit(&r, &lzp.match[st][ps])) {             /* a byte */
-            uint16_t *p = lzp.lit[ps];
+            /* Glyph pixels correlate with the previous byte, Thumb instructions with byte position. */
+            uint32_t ctx = profile == UNLZ_FONT && o ? d[o - 1] >> 7 : ps;
+            uint16_t *p = lzp.lit[ctx];
             uint32_t m = 1;
             if (st >= 7) {
                 if (rep[0] >= o) return 0;

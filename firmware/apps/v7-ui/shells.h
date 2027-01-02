@@ -72,7 +72,7 @@ static const uint8_t *new_file(void)               /* unpacked (~10 ms); 0: dama
     if (sh_has == SH_NEW) return sh_file;
     const uint32_t n = NEW_SIZE;
     sh_has = 0;
-    if (rd32le(newui_z) != 0x574E4955u || n > sizeof sh_file || unlz(newui_z + 16, rd32le(newui_z + 12), sh_file, n) != n ||
+    if (rd32le(newui_z) != 0x574E4955u || n > sizeof sh_file || unlz(newui_z + 16, rd32le(newui_z + 12), sh_file, n, UNLZ_CODE) != n ||
         (calls_back(sh_file, n), 0) || crc32_image(sh_file, n, CRC_NO_SKIP) != NEW_CRC) return 0;
     sh_has = SH_NEW;
     return sh_file;

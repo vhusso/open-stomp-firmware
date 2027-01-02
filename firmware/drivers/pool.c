@@ -49,7 +49,7 @@ static uint32_t seq;                                       /* the highest seen *
 
 static int own_magic(int kind) { return kind == POOL_FX ? (int)M_FX : kind == POOL_SHELL ? (int)M_SHELL : (int)M_SLOT; }
 static uint32_t sectors(uint32_t bytes) { return (bytes + 4095u) >> 12; }
-static int slot_kind(int k) { return k == POOL_NAM || k == POOL_IR || k == POOL_LIGHT; }
+static int slot_kind(int k) { return k == POOL_NAM || k == POOL_IR || k == POOL_LIGHT || k == POOL_KIT; }
 
 /* ---- what is there --------------------------------------------------------------------------------------------- */
 __attribute__((noinline)) static uint32_t more(uint32_t c, const uint8_t *p, uint32_t n)       /* a CRC-32, going on */
@@ -149,6 +149,20 @@ COLD const struct pool_item *pool_get(int kind, uint32_t num)
     return 0;
 }
 COLD uint32_t pool_file(const struct pool_item *p) { return ((uint32_t)p->s << 12) + (p->bare ? 0u : 64u); }
+/* Kept in .text alongside more() and caller dr_kit_sync() to avoid .res pressure and veneers. */
+int pool_verify(const struct pool_item *p, const uint8_t *buf, uint32_t len)
+{
+    struct rec r;
+    if (!p || !buf || len != p->size) return 0;
+    if (p->bare) return 1;
+    uint32_t want_num = slot_kind(p->kind) ? ((uint32_t)p->kind << 8 | p->num) : p->num;
+    if (flash_read((uint32_t)p->s << 12, &r, sizeof r) || r.size != len ||
+        r.magic != (uint32_t)own_magic(p->kind) || r.num != want_num) return 0;
+    if (!(p->kind == POOL_FX && !r.check) && ~more(~0u, (const uint8_t *)&r, 60u) != r.check) return 0;
+    if (!r.whole) return p->kind != POOL_KIT;
+    uint32_t c = ~more(~0u, buf, len);
+    return (c ? c : 1u) == r.whole;
+}
 COLD const uint8_t *pool_map(void) { pool_at(0); return map; }
 COLD uint32_t pool_free(void)
 {
@@ -227,7 +241,7 @@ COLD static int plan(uint32_t n, uint32_t *at)
 
 COLD uint32_t pool_room(int kind)
 {
-    uint32_t n = kind == POOL_SHELL ? 32u : kind == POOL_FX ? 8u : 9u, at;
+    uint32_t n = kind == POOL_SHELL || kind == POOL_KIT ? 32u : kind == POOL_FX ? 8u : 9u, at;
     pool_at(0);
     while (n && plan(n, &at) < 0) n--;
     return n ? 4096u * n - 64u : 0;
@@ -307,7 +321,11 @@ COLD int pool_del(int kind, uint32_t num)
 COLD int pool_del_slots(void)
 {
     int e = tidy();
-    for (int i = 0; i < n_it && !e; i++) if (slot_kind(it[i].kind) && !it[i].bare) e = drop(&it[i]);
+    /* Manager backup/restore enumerates only NAM/IR/filter slots (slotat nam|ir): preserve uploaded POOL_KIT kits */
+    for (int i = 0; i < n_it && !e; i++) {
+        uint8_t k = it[i].kind;
+        if ((k == POOL_NAM || k == POOL_IR || k == POOL_LIGHT) && !it[i].bare) e = drop(&it[i]);
+    }
     pool_scan();
     return e;
 }

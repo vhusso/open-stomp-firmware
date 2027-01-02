@@ -17,7 +17,7 @@
 #pragma once
 #include <stdint.h>
 
-enum { POOL_FREE, POOL_FX, POOL_SHELL, POOL_NAM, POOL_IR, POOL_LIGHT, POOL_KEPT, POOL_NOT };   /* KEPT: lists, settings; NOT: not of the pool */
+enum { POOL_FREE, POOL_FX, POOL_SHELL, POOL_NAM, POOL_IR, POOL_LIGHT, POOL_KEPT, POOL_NOT, POOL_KIT };   /* KEPT: lists, settings; NOT: not of the pool */
 #define POOL_LO    0x200u                                  /* the sectors a map has: flash 0x00200000 .. 0x00F58000 */
 #define POOL_HI    0xF58u
 #define POOL_ITEMS 900
@@ -35,10 +35,11 @@ void pool_forget(void);                                    /* the flash was writ
 const struct pool_item *pool_at(int i);                    /* the i-th in the order of their places (stale ones left out by pool_get); 0: no more */
 const struct pool_item *pool_get(int kind, uint32_t num);  /* 0: there is none */
 uint32_t pool_file(const struct pool_item *p);             /* where its file is in the flash */
+int pool_verify(const struct pool_item *p, const uint8_t *buf, uint32_t len); /* 1: buf matches record's whole-file CRC */
 /* Store it (id: at most 24 characters, or 0): written whole, then the version before it goes. POOL_* */
 int pool_put(int kind, uint32_t num, const char *id, const uint8_t *file, uint32_t len, uint32_t crc);
 int pool_del(int kind, uint32_t num);                      /* POOL_OK also when it isn't there */
-int pool_del_slots(void);                                  /* every NAM, IR and filter that isn't at older firmware's place */
+int pool_del_slots(void);                                  /* every NAM, IR and filter that isn't at older firmware's place (keeps drum kits) */
 const uint8_t *pool_map(void);                             /* POOL_* of sector POOL_LO + i */
 uint32_t pool_room(int kind);                              /* the largest file that fits now (items moved, if that helps) */
 uint32_t pool_free(void);                                  /* bytes */

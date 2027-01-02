@@ -287,8 +287,8 @@ struct picker {
     /* Model / Variant (v37): slots named "Model | Variant" are grouped; the Amp / Cab page shows a Model list and,
      * when the model has more than one, a Variant list. These are views of *sel (the slot: what presets store). */
     volatile float *gsel, *vsel;                          /* the Model and Variant rows' values */
-    int8_t gof[M_COUNT];                                  /* each entry's model (-1: empty) */
-    int8_t ghead[M_COUNT];                                /* each model's first entry */
+    int8_t *gof;                                          /* each entry's model (-1: empty) */
+    int8_t *ghead;                                        /* each model's first entry */
     int ng, g_seen, v_seen;
     /* build 139: the second Amp's / Cab's picker: its engine (1), and the first's picker, whose slot list and USB entry
      * it shares (copied in by pk_update); it loads only while its block is in the chain (inst) */
@@ -296,18 +296,24 @@ struct picker {
     struct picker *main;
     int inst;
 };
+/* Scratch populated by pk_groups. Avoid keeping four zero-filled copies in the app image. */
+static int8_t model_index[4][M_COUNT] OCRAM_BUF, model_head[4][M_COUNT] OCRAM_BUF;
 static struct slot_info nam_slots[SLOT_COUNT] OCRAM_BUF, ir_slots[SLOT_COUNT] OCRAM_BUF;
 static volatile float amp_grp, amp_var, cab_grp, cab_var;   /* (UI only: not preset keys) */
-static struct picker pk_nam = {.kind = SLOT_KIND_NAM, .sel = &amp_model, .gsel = &amp_grp, .vsel = &amp_var, .usb_image = usb_nam_image,
+static struct picker pk_nam = {.gof = model_index[0], .ghead = model_head[0],
+                               .kind = SLOT_KIND_NAM, .sel = &amp_model, .gsel = &amp_grp, .vsel = &amp_var, .usb_image = usb_nam_image,
                                .usb_cap = NAM_IMAGE_MAX, .usb_label = "USB (empty)", .slot = nam_slots, .loaded = -1};
-static struct picker pk_ir = {.kind = SLOT_KIND_IR, .sel = &cab_ir, .gsel = &cab_grp, .vsel = &cab_var, .usb_image = usb_ir_image,
+static struct picker pk_ir = {.gof = model_index[1], .ghead = model_head[1],
+                              .kind = SLOT_KIND_IR, .sel = &cab_ir, .gsel = &cab_grp, .vsel = &cab_var, .usb_image = usb_ir_image,
                               .usb_cap = IR_IMAGE_MAX, .usb_label = "USB (empty)", .slot = ir_slots, .loaded = -1};
 static volatile float x_type[DSP_NX], xk[DSP_NX][DSP_XK];   /* (v58's copies' values, below) */
 static volatile float amp2_grp, amp2_var, cab2_grp, cab2_var;
-static struct picker pk_nam2 = {.kind = SLOT_KIND_NAM, .sel = &x_type[DSP_AMP2], .gsel = &amp2_grp, .vsel = &amp2_var,
+static struct picker pk_nam2 = {.gof = model_index[2], .ghead = model_head[2],
+                                .kind = SLOT_KIND_NAM, .sel = &x_type[DSP_AMP2], .gsel = &amp2_grp, .vsel = &amp2_var,
                                 .usb_image = usb_nam_image, .usb_cap = NAM_IMAGE_MAX, .usb_label = "USB (empty)",
                                 .slot = nam_slots, .loaded = -1, .eng = 1, .main = &pk_nam, .inst = DSP_X0 + DSP_AMP2};
-static struct picker pk_ir2 = {.kind = SLOT_KIND_IR, .sel = &x_type[DSP_CAB2], .gsel = &cab2_grp, .vsel = &cab2_var,
+static struct picker pk_ir2 = {.gof = model_index[3], .ghead = model_head[3],
+                               .kind = SLOT_KIND_IR, .sel = &x_type[DSP_CAB2], .gsel = &cab2_grp, .vsel = &cab2_var,
                                .usb_image = usb_ir_image, .usb_cap = IR_IMAGE_MAX, .usb_label = "USB (empty)",
                                .slot = ir_slots, .loaded = -1, .eng = 1, .main = &pk_ir, .inst = DSP_X0 + DSP_CAB2};
 static struct picker *last_upload = &pk_nam;              /* what "save N" stores */
@@ -323,7 +329,7 @@ static char *fmt_u(char *o, uint32_t v);
 /* "12 name" or "12 (empty)", made when asked (a few rotating buffers: callers copy it before the next ones) */
 static const char *slot_label(const struct picker *pk, int i)
 {
-    static char buf[4][56];
+    static char buf[4][56] OCRAM_BUF;
     static unsigned k;
     char *b = buf[k++ & 3], *o = fmt_u(b, (uint32_t)i + 1);
     *o++ = ' ';
@@ -495,7 +501,7 @@ __attribute__((noipa)) static void pk_rows_out(struct picker *pk)   /* the slot 
     *pk->gsel = (float)g; *pk->vsel = (float)v;
     pk->g_seen = g; pk->v_seen = v;
 }
-static char *lab_buf(void) { static char b[4][48]; static unsigned k; return b[k++ & 3]; }
+static char *lab_buf(void) { static char b[4][48] OCRAM_BUF; static unsigned k; return b[k++ & 3]; }
 static const char *pk_model_label(const struct picker *pk, int g)
 {
     if (pk->ng == 0) return "None";
@@ -656,6 +662,7 @@ static volatile float s_loop_half = 0, s_loop_rev = 0;
 static const float loop_decay_tab[] = {1.0f, 0.891f, 0.794f, 0.708f, 0.501f};   /* Off, -1, -2, -3, -6 dB a lap */
 #define LOOP_THRESH 0.0316f                                /* Record starts: When you play: -30 dBFS */
 static volatile float s_dr_pat = 1, s_dr_bpm = 100, s_dr_level = -6, s_dr_tap = 1, s_dr_via = 0;   /* v51: Drums */
+static volatile float s_dr_kit = 0;                         /* sample drum kit: 0 Synth, 1..DR_KIT_SLOTS pool slot */
 /* v52: the button pairs open the Looper / Drums page (1; 0: they just switch, as v46 / v51); the pages' On / Off */
 static volatile float s_loop_page = 1, s_dr_page = 1, s_loop_on = 0, s_dr_run = 0;
 /* v52b: Looper mode (the footswitches) 0 only while its page shows: leaving the page goes back to the mode before;
@@ -702,6 +709,20 @@ static int loop_do(int cmd);
  * master knob (muted with the output while tuning) */
 static struct drums DR OCRAM_BUF;
 static OCRAM_BUF float dr_out[AUDIO_BLOCK_MAX];
+#define DR_KIT_SLOTS 16
+static struct drum_kit dr_kit SDRAM_BUF;                    /* loaded .oskit sample kit (~128 KiB cached SDRAM) */
+static char dr_kit_names[DR_KIT_SLOTS][DRUMS_KIT_NAME_MAX] OCRAM_BUF;
+static uint8_t dr_kit_used[DR_KIT_SLOTS];
+static int dr_kit_cur, dr_kit_seen = -1, dr_ready;         /* 0: Synth, 1..DR_KIT_SLOTS: loaded / last requested slot */
+static void dr_kit_sync(void);
+UI_COLD static int parse_un(const char *r, uint32_t *v, int n);
+UI_COLD static char *up_begin(char *o, int fx, uint32_t len, uint32_t crc, int keep);
+UI_COLD static char *kv_u(char *o, const char *k, uint32_t v);
+UI_COLD static char *kv_pct(char *o, const char *k, const char *v);
+UI_COLD static char *kv_s(char *o, const char *k, const char *v);
+UI_COLD static char *kv_i(char *o, const char *k, int v);
+UI_COLD static const char *skip_tok(const char *q);
+static char *kit_cmds(char *buf, const char *c);
 static volatile float dr_gain = 0.5f;
 static int dr_on;                                          /* the main loop's view: started (DR.run follows a block later) */
 static volatile int loop_dr_follow;                        /* build 140: Sync: the loop stopped the drums (its start: back) */
@@ -1869,6 +1890,11 @@ LABELS(lab_dr_via, "Drums", "Blocks only")
 LABELS(lab_dly_keep, "Take the tempo", "Keep saved time")
 LABELS(lab_tails, "Ring out", "Cut", "As before")          /* build 88 (#1) */  /* build 86 (the other: as before) */   /* v51 (the other: as v50, no wait) */
 static const char *lab_dr_pat(int i) { return drums_name(i); }
+static const char *lab_dr_kit(int i)
+{
+    if (i <= 0) return "Synth";
+    return i <= DR_KIT_SLOTS && dr_kit_used[i - 1] ? dr_kit_names[i - 1] : "(empty)";
+}
 static const char *lab_bpm(int i)                          /* "120 BPM" */
 {
     static char t[2][12];
@@ -1902,7 +1928,7 @@ static const uint8_t fsx_kind[] = {1, 1, 4, 4, 5, 5, 6, 6, 7, 8}, fsx_n[] = {2, 
 #define FS_PP         (FS_X0 + (int)sizeof fsx_n)          /* build 117 (#57): Per Preset (fsmap.h) */
 #define FS_LAST       FS_PP
 _Static_assert(FS_PP == 29, "s_fs_r's default is Per Preset");
-static int sidx(volatile float *v);
+__attribute__((noinline)) static int sidx(volatile float *v);
 /* what footswitch side does now, by the mode (a job number as lab_fs's) */
 __attribute__((noipa)) static int fs_job(int side)          /* noipa: tests call it */
 {
@@ -2003,12 +2029,13 @@ static const struct ui_param p_looper[] = {
 static const struct ui_block looper_page = {"Looper", &s_loop_on, p_looper, 12, RGB565(110, 220, 140), 0, 0, 0, UI_PANEL_LOOPER, 0, 0};
 static const struct ui_param p_drums[] = {
     {"Pattern", &s_dr_pat, 0, DRUMS_PATTERNS - 1, 1, UI_LIST, 0, lab_dr_pat},
+    {"Kit", &s_dr_kit, 0, DR_KIT_SLOTS, 1, UI_LIST, 0, lab_dr_kit},
     {"Tempo", &s_dr_bpm, 40, 240, 1, UI_LIST, 0, lab_bpm},
     {"Level", &s_dr_level, -24, 6, 1, UI_DB, 0, 0},
     {"Tempo follows tap", &s_dr_tap, 0, 1, 1, UI_ONOFF, 0, 0},
     {"Start on opening", &s_dr_start, 0, 1, 1, UI_ONOFF, 0, 0},   /* (build 104: from Settings > Drums) */
 };
-static const struct ui_block drums_page = {"Drums", &s_dr_run, p_drums, 5, RGB565(250, 120, 190), 0, 0, 0, UI_PANEL_DRUMS, 0, 0};
+static const struct ui_block drums_page = {"Drums", &s_dr_run, p_drums, 6, RGB565(250, 120, 190), 0, 0, 0, UI_PANEL_DRUMS, 0, 0};
 /* build 92 (#19): the Mixer: a page (Settings > Mixer, a button, the Tiny Stomp's menu) of the levels that are not the
  * master knob's, each with a meter (Level meters on: mixer_mtr). This preset is a preset key, the rest settings; the
  * others stay in their own groups too. */
@@ -2814,6 +2841,7 @@ static const struct { const char *key; volatile float *v; float lo, hi; } skeys[
 #ifdef OPENSTOMP_CUSTOM_HOME
     {"ask_edits", &s_ask_edits, 0, 1}, {"ui_font", &s_font, 0, 2},   /* build 181: ui_font */
 #endif
+    {"dr_kit", &s_dr_kit, 0, DR_KIT_SLOTS},
 };
 
 /* theme colours: RGB888 <-> the panel's RGB565 */
@@ -2872,7 +2900,8 @@ static float set_saved[NSKEYS] OCRAM_BUF, set_seen[NSKEYS] OCRAM_BUF, set_defaul
 static uint32_t tap_last = 0x80000000u, tap_beat, tap_iv[3];   /* tap tempo (tap_tempo) */
 static int tap_n;
 
-static int sidx(volatile float *v) { return (int)(*v + 0.5f); }
+/* Reuse the conversion across Settings and the main loop. */
+__attribute__((noinline)) static int sidx(volatile float *v) { return (int)(*v + 0.5f); }
 static int scenes_in_preset(void)                          /* the preset has scenes (saved or being made), or one is in use */
 {
     if (scene_vals || scene_cur) return 1;
@@ -2943,30 +2972,32 @@ static void db_follow(const volatile float *db, float *seen, volatile float *gai
 #define shells_poll() ((void)0)
 #define shells_go(o) ((void)(o))
 #endif
+__attribute__((noinline)) static int setting_on(const volatile float *setting) { return *setting > 0.5f; }
+
 __attribute__((noipa)) static void prefs_apply(void)       /* every main-loop pass: cheap, and the UI copies (tests call it) */
 {
     shells_poll();
     struct ui_prefs p = {
-        .name_size = (uint8_t)sidx(&s_name_size), .tiles = (uint8_t)sidx(&s_tiles), .show_bar = s_bar > 0.5f,
-        .show_dsp = s_dsp > 0.5f, .battery = (uint8_t)sidx(&s_battery), .msg_ticks = msg_ticks_tab[sidx(&s_msg) & 3],
+        .name_size = (uint8_t)sidx(&s_name_size), .tiles = (uint8_t)sidx(&s_tiles), .show_bar = setting_on(&s_bar),
+        .show_dsp = setting_on(&s_dsp), .battery = (uint8_t)sidx(&s_battery), .msg_ticks = msg_ticks_tab[sidx(&s_msg) & 3],
         .accel = (uint8_t)sidx(&s_accel), .hold_move = sidx(&s_hold) > 0, .list_load = (uint8_t)sidx(&s_list_load),
-        .module_toggle = (uint8_t)sidx(&s_module), .wrap = s_wrap > 0.5f, .set_list = sidx(&s_set_order) == 1, .fs = {(uint8_t)fs_job(0), (uint8_t)fs_job(1)},
+        .module_toggle = (uint8_t)sidx(&s_module), .wrap = setting_on(&s_wrap), .set_list = sidx(&s_set_order) == 1, .fs = {(uint8_t)fs_job(0), (uint8_t)fs_job(1)},
         .bpm = (uint16_t)(tap_beat ? 60000u / tap_beat : 0u),
         /* Home's scene boxes: always (Settings), or once the preset has scenes, one is in use, or a footswitch picks them */
         .fs_blk = {(uint8_t)(fs_target(fs_job(0)) + 1), (uint8_t)(fs_target(fs_job(1)) + 1)},   /* build 115 */
         .scene = (uint8_t)(s_show_scn < 0.5f || scene_job(fs_job(0)) || scene_job(fs_job(1))
                            || scenes_in_preset() ? scene_cur + 1 : 0),
-        .fs_mode = (uint8_t)(sidx(&s_fs_mode) + 1), .list_hold = s_list_hold > 0.5f, .fs_tag_bg = fs_tag_rgb(),
-        .edited_word = s_edited_word > 0.5f,
+        .fs_mode = (uint8_t)(sidx(&s_fs_mode) + 1), .list_hold = setting_on(&s_list_hold), .fs_tag_bg = fs_tag_rgb(),
+        .edited_word = setting_on(&s_edited_word),
 #ifdef OPENSTOMP_CUSTOM_HOME
         .live = UI_NEW && s_home > 1.5f, .compare = (uint8_t)cmp_on, .scene_name = scene_label,
-        .ask_edits = s_ask_edits > 0.5f,
+        .ask_edits = setting_on(&s_ask_edits),
 #endif
-        .perf = s_home < 0.5f || s_home > 1.5f, .names = s_tile_names > 0.5f, .load_each = s_turn_load > 0.5f,   /* #79 */
-        .dials = s_dials < 0.5f, .dial_pos = s_dial_pos > 0.5f, .dbl_def = s_dbl_def > 0.5f,                                 /* build 154 */
+        .perf = s_home < 0.5f || s_home > 1.5f, .names = setting_on(&s_tile_names), .load_each = setting_on(&s_turn_load),   /* #79 */
+        .dials = s_dials < 0.5f, .dial_pos = setting_on(&s_dial_pos), .dbl_def = setting_on(&s_dbl_def),                                 /* build 154 */
         .knob_only = (uint8_t)(UI_NEW ? (tiny ? UI_KO_ON | UI_KO_ICON | (sidx(&s_ko_menu) != 1 ? UI_KO_HOLD : 0) : UI_KO_ICON) :
                                tiny ? UI_KO_ON | (sidx(&s_ko_menu) != 2 ? UI_KO_ICON : 0) | (sidx(&s_ko_menu) != 1 ? UI_KO_HOLD : 0)
-                                      | (s_ko_btns > 0.5f ? UI_KO_BTNS : 0) : 0),          /* v62: the Tiny Stomp */
+                                      | (setting_on(&s_ko_btns) ? UI_KO_BTNS : 0) : 0),          /* v62: the Tiny Stomp */
     };
     for (int s = 0; s < 2; s++) p.fs_txt[s] = fsm_bar(s, fs_job(s) == FS_PP, &p.fs_st[s]);   /* build 117 (#57) */
     ui_set_prefs(&p);
@@ -2974,19 +3005,20 @@ __attribute__((noipa)) static void prefs_apply(void)       /* every main-loop pa
     db_follow(&s_in_trim, &t_in, &in_gain);
     db_follow(&s_rec_db, &t_rec, &rec_gain);
     db_follow(&s_loop_level, &t_loop, &loop_gain);
-    LP.after_rec_dub = s_loop_after > 0.5f;
+    LP.after_rec_dub = setting_on(&s_loop_after);
     LP.stop_mode = sidx(&s_loop_stop);                     /* build 140 */
     LP.fb = loop_decay_tab[sidx(&s_loop_decay) % 5];
-    LP.max_slots = s_loop_undo > 0.5f ? 2 : (int)LOOP_SLOTS;
-    LP.thresh = s_loop_auto > 0.5f ? LOOP_THRESH : 0.0f;
-    LP.rev = s_loop_rev > 0.5f; LP.half = s_loop_half > 0.5f;
+    LP.max_slots = setting_on(&s_loop_undo) ? 2 : (int)LOOP_SLOTS;
+    LP.thresh = setting_on(&s_loop_auto) ? LOOP_THRESH : 0.0f;
+    LP.rev = setting_on(&s_loop_rev); LP.half = setting_on(&s_loop_half);
     db_follow(&s_dr_level, &t_dr, &dr_gain);               /* v51: the drums */
     DR.pat = sidx(&s_dr_pat);
+    if (dr_ready) dr_kit_sync();
     /* one tempo, when Tempo follows tap: a tap (or MIDI clock) moves the Tempo setting; the setting moved (Settings,
      * USB) moves the tap tempo (not the delay's time: that is the preset's until the next tap) */
     static uint32_t t_tap;
     static float t_bpm = -1.0f;
-    int follow = s_dr_tap > 0.5f;
+    int follow = setting_on(&s_dr_tap);
     if (t_bpm < 0.0f) { t_bpm = s_dr_bpm; t_tap = tap_beat; }   /* (the first pass: as loaded, no change) */
     if (tap_beat != t_tap) {
         t_tap = tap_beat;
@@ -3004,9 +3036,9 @@ __attribute__((noipa)) static void prefs_apply(void)       /* every main-loop pa
     float bpm = follow && tap_beat ? 60000.0f / (float)tap_beat : s_dr_bpm;
     DR.bpm = bpm < 40.0f ? 40.0f : bpm > 240.0f ? 240.0f : bpm;   /* (as the setting: what plays is what shows) */
     rec_src = sidx(&s_rec_src);
-    out_st = s_out_stereo > 0.5f;
-    monitor = s_monitor > 0.5f ? 1.0f : 0.0f;
-    in_flat = s_in_flat > 0.5f ? 1.0f : 0.0f;
+    out_st = setting_on(&s_out_stereo);
+    monitor = setting_on(&s_monitor) ? 1.0f : 0.0f;
+    in_flat = setting_on(&s_in_flat) ? 1.0f : 0.0f;
     play_gain = s_play;
     gtr_gain = s_mix_gtr <= -39.5f ? 0.0f : db_gain(s_mix_gtr);   /* build 92 (#19): the Mixer's Guitar (-40: Off) */
 }
@@ -3599,6 +3631,149 @@ __attribute__((noinline)) static char *accept_fxput(char *b)
     o = put(o, " id="); return put_pct(o, g->id);
 }
 
+/* Strict unsigned decimal parser: requires n complete uint32 tokens with overflow check and no trailing junk. */
+UI_COLD static int parse_un(const char *r, uint32_t *v, int n)
+{
+    for (int i = 0; i < n; i++) {
+        while (*r == ' ') r++;
+        if (*r < '0' || *r > '9') return 0;
+        uint32_t x = 0;
+        for (; *r >= '0' && *r <= '9'; r++) {
+            uint32_t d = (uint32_t)(*r - '0');
+            if (x > 429496729u || (x == 429496729u && d > 5u)) return 0;
+            x = x * 10u + d;
+        }
+        if (*r && *r != ' ') return 0;
+        v[i] = x;
+    }
+    while (*r == ' ') r++;
+    return !*r;
+}
+
+UI_COLD static char *up_begin(char *o, int fx, uint32_t len, uint32_t crc, int keep)
+{
+    up.active = 1; up.ble = out_ble; up.len = len; up.got = 0; up.crc = crc; up.last_ms = 0;
+    up.dw = 0; up.fx = fx; up.lw = 0; up.keep = keep;
+    return put(o, "ready");
+}
+
+UI_COLD static char *kv_u(char *o, const char *k, uint32_t v) { return fmt_u(put(o, k), v); }
+UI_COLD static char *kv_pct(char *o, const char *k, const char *v) { return put_pct(put(o, k), v); }
+UI_COLD static char *kv_s(char *o, const char *k, const char *v) { return put(put(o, k), v); }
+UI_COLD static char *kv_i(char *o, const char *k, int v) { return put_int(put(o, k), v); }
+UI_COLD static const char *skip_tok(const char *q)
+{
+    while (*q == ' ') q++;
+    while (*q && *q != ' ') q++;
+    while (*q == ' ') q++;
+    return q;
+}
+
+UI_COLD static void dr_kits_scan(void)
+{
+    for (int i = 0; i < DR_KIT_SLOTS; i++) {
+        dr_kit_used[i] = 0;
+        dr_kit_names[i][0] = 0;
+        if (!flash_ok) continue;
+        const struct pool_item *p = pool_get(POOL_KIT, (uint32_t)i);
+        uint8_t hdr[DRUMS_KIT_HDR_SIZE];
+        if (!p || p->size < DRUMS_KIT_HDR_SIZE + DR_VOICES * 16u || p->size > DRUMS_KIT_FILE_MAX) continue;
+        if (flash_read(pool_file(p), hdr, sizeof hdr)) continue;
+        if (hdr[0] != 'O' || hdr[1] != 'S' || hdr[2] != 'K' || hdr[3] != 'T') continue;
+        for (size_t k = 0; k < DRUMS_KIT_NAME_MAX - 1u; k++) dr_kit_names[i][k] = (char)hdr[24u + k];
+        dr_kit_names[i][DRUMS_KIT_NAME_MAX - 1u] = 0;
+        if (!dr_kit_names[i][0]) put(dr_kit_names[i], "Kit");
+        dr_kit_used[i] = 1;
+    }
+}
+
+static int dr_kit_apply(uint32_t len, int slot)
+{
+    audio_dsp_pause(1);
+    int ok = drums_kit_load(&dr_kit, rx_buf, len);
+    drums_set_kit(&DR, ok ? &dr_kit : 0);
+    if (!preset_hold) audio_dsp_pause(0);                   /* preserve pending preset init pause (as pk_update) */
+    dr_kit_cur = ok ? slot : 0;
+    return ok;
+}
+
+static void dr_kit_sync(void)
+{
+    if (up.active) return;                                  /* rx_buf is busy with an active upload */
+    int want = sidx(&s_dr_kit);
+    if (want < 0 || want > DR_KIT_SLOTS) want = 0;
+    if (want == dr_kit_seen) return;                        /* already reconciled (empty/corrupt fallback stays silent-free) */
+    dr_kit_seen = want;
+    if (!want || !dr_kit_used[want - 1] || !flash_ok) {
+        if (dr_kit_cur) { drums_set_kit(&DR, 0); dr_kit_cur = 0; }
+        return;
+    }
+    const struct pool_item *p = pool_get(POOL_KIT, (uint32_t)(want - 1));
+    if (!p || p->size > DRUMS_KIT_FILE_MAX || flash_read(pool_file(p), rx_buf, p->size) ||
+        !pool_verify(p, rx_buf, p->size) || !drums_kit_check(rx_buf, p->size)) {
+        if (dr_kit_cur) { drums_set_kit(&DR, 0); dr_kit_cur = 0; }
+        return;
+    }
+    dr_kit_apply(p->size, want);
+}
+
+static char *accept_kitput(char *b)
+{
+    char *o = put(b, "err kitput ");
+    const uint32_t i = (uint32_t)up.keep;
+    if (crc32_image(rx_buf, up.len, CRC_NO_SKIP) != up.crc) return put(o, "crc");
+    if (!drums_kit_check(rx_buf, up.len)) return put(o, "not a kit");
+    char nm[DRUMS_KIT_NAME_MAX];
+    for (size_t k = 0; k < DRUMS_KIT_NAME_MAX - 1u; k++) nm[k] = (char)rx_buf[24u + k];
+    nm[DRUMS_KIT_NAME_MAX - 1u] = 0;
+    const int e = pool_put(POOL_KIT, i, nm, rx_buf, up.len, up.crc);
+    if (e) return put(o, e == POOL_FULL ? "full" : "flash");
+    int ok = dr_kit_apply(up.len, (int)i + 1);
+    dr_kits_scan();
+    dr_kit_seen = dr_kit_cur;
+    s_dr_kit = (float)dr_kit_cur;
+    if (ok) ui_message("Drum kit saved", dr_kit.name);
+    o = kv_u(b, "ok kitput ", i + 1u); *o++ = ' ';
+    return put_pct(o, dr_kit.name);
+}
+
+static char *kit_cmds(char *buf, const char *c)
+{
+    char *o = buf;
+    const char *r, *cmd = 0, *msg = 0;
+    if (word(c, "kitlist")) {
+        dr_kits_scan();
+        o = kv_u(o, "kitlist cur=", (uint32_t)dr_kit_cur);
+        o = kv_u(o, " max=", DRUMS_KIT_FILE_MAX);
+        for (int i = 0; i < DR_KIT_SLOTS; i++) {
+            if (!dr_kit_used[i]) continue;
+            o = out_room(buf, o);
+            *o++ = ' '; o = fmt_u(o, (uint32_t)(i + 1)); *o++ = '='; o = put_pct(o, dr_kit_names[i]);
+        }
+        return o;
+    }
+    if ((r = word(c, "kitput"))) {
+        uint32_t v[3] = {0, 0, 0};
+        cmd = "kitput ";
+        if (!parse_un(r, v, 3)) msg = "<slot> <len> <crc32>";
+        else if (!flash_ok || !v[0] || v[0] > DR_KIT_SLOTS || v[1] < DRUMS_KIT_HDR_SIZE + DR_VOICES * 16u || v[1] > DRUMS_KIT_FILE_MAX) msg = "size";
+        else return up_begin(o, 4, v[1], v[2], (int)v[0] - 1);
+    } else if ((r = word(c, "kitdel"))) {
+        uint32_t slot = 0;
+        cmd = "kitdel ";
+        if (!parse_un(r, &slot, 1)) msg = "<slot>";
+        else if (!flash_ok || !slot || slot > DR_KIT_SLOTS) msg = "slot";
+        else if (pool_del(POOL_KIT, slot - 1u)) msg = "flash";
+        else {
+            dr_kits_scan();
+            if (dr_kit_cur == (int)slot) { drums_set_kit(&DR, 0); dr_kit_cur = 0; }
+            if (dr_kit_seen == (int)slot || sidx(&s_dr_kit) == (int)slot) { dr_kit_seen = dr_kit_cur; s_dr_kit = (float)dr_kit_cur; }
+            return kv_u(o, "ok kitdel ", slot);
+        }
+    }
+    return msg ? put(kv_s(o, "err ", cmd), msg) : 0;
+}
+
 UI_COLD static char *accept_light(char *b)                 /* build 195: a fitted filter for slot up.keep; as above */
 {
     char *o = put(b, "err lightput ");
@@ -4033,7 +4208,7 @@ __attribute__((noipa)) static void link_poll(uint32_t ms)                       
         else if (!up.last_ms) up.last_ms = ms;
         if (up.got == up.len) {
             char b[128], *o;
-            if (up.fx) o = up.fx == 3 ? accept_light(b) : up.fx == 2 ? accept_shput(b) : accept_fxput(b);
+            if (up.fx) o = up.fx == 4 ? accept_kitput(b) : up.fx == 3 ? accept_light(b) : up.fx == 2 ? accept_shput(b) : accept_fxput(b);
             else if (up.lw) o = put(b, accept_loopwrite());   /* build 140 */
             else {
                 const char *err = up.dw ? accept_datawrite() : accept_upload();
@@ -4279,6 +4454,7 @@ int main(void)
     fxreg_build();                                          /* v77: the modules the pedal knows (factory, installed) */
     scan_slots(&pk_nam);                                    /* the main loop loads the first saved ones */
     scan_slots(&pk_ir);
+    dr_kits_scan();
     lvl_init();                                             /* #98: the learned levels */
     amp_model = cab_ir = 0;
     x_init();                                               /* v58: the copies (their types' defaults) */
@@ -4320,6 +4496,9 @@ int main(void)
     if (audio_init()) { lcd_text(4, 100, "Audio clock did not lock", RGB565(255, 80, 60), 0, 2); lcd_flush_sync(); for (;;) { } }
     looper_init(&LP, &loop_mem[0][0], 2u * LOOP_CAP, loop_bk, LOOP_BK, loop_pre);   /* (build 140: one block) */
     drums_init(&DR);
+    dr_kit_seen = -1;
+    dr_ready = 1;
+    dr_kit_sync();
     audio_set_processor2(proc);
     audio_set_watch(hang_watch);
     audio_set_tick(input_tick);
@@ -4524,74 +4703,74 @@ int main(void)
                 o = put(o, " bdsp=");
                 for (int k = 0; k < chain_len; k++) { int b2 = chain_list[k]; if (k) *o++ = ','; o = fmt_u(o, (uint32_t)b2); *o++ = ':'; o = fmt_u(o, blk_dsp[b2]); }
             }
-            o = put(o, " late="); o = fmt_u(o, s.late);
-            o = put(o, " ovl="); o = fmt_u(o, s.overloads);
+            o = kv_u(o, " late=", s.late);
+            o = kv_u(o, " ovl=", s.overloads);
             o = put(o, " ovl_gap="); o = fmt_fix(o, (int32_t)((uint64_t)s.ovl_gap * 1000u / period), 1);   /* v59g: % of */
             o = put(o, " ovl_cyc="); o = fmt_fix(o, (int32_t)((uint64_t)s.ovl_cyc * 1000u / period), 1);   /* a block */
-            o = put(o, " ovl_after="); o = fmt_u(o, ovl_after_ms);
-            o = put(o, " ovl_starved="); o = fmt_u(o, s.ovl_starved);   /* issue #49: of ovl, the main loop starved */
-            o = put(o, " starve=");  o = fmt_u(o, s.starved[0] + s.starved[1]);
-            if (note_n) { o = put(o, " note="); o = fmt_u(o, note_n); *o++ = ':'; o = put(o, note_t); }   /* #94 */
-            o = put(o, " err="); o = fmt_u(o, s.errors[0] + s.errors[1]);
-            o = put(o, " rate="); o = fmt_u(o, rate);
+            o = kv_u(o, " ovl_after=", ovl_after_ms);
+            o = kv_u(o, " ovl_starved=", s.ovl_starved);   /* issue #49: of ovl, the main loop starved */
+            o = kv_u(o, " starve=", s.starved[0] + s.starved[1]);
+            if (note_n) { o = kv_u(o, " note=", note_n); *o++ = ':'; o = put(o, note_t); }   /* #94 */
+            o = kv_u(o, " err=", s.errors[0] + s.errors[1]);
+            o = kv_u(o, " rate=", rate);
             o = put(o, " ui="); for (const char *u = ui_state(); *u; u++) *o++ = *u == ' ' ? '_' : *u;   /* (v51: one
                                                               field: "Global EQ:2" split the Bluetooth deltas) */
             o = put(o, tun_on ? " tuner=1" : " tuner=0");       /* v39: the reading (note: e.g. E1, A#2; "-" none) */
             if (tun_on) {
                 o = put(o, " tun_note=");
-                if (tun_rd.valid) { o = put(o, tuner_note_name(tun_rd.note)); o = fmt_u(o, (uint32_t)tuner_note_octave(tun_rd.note)); }
+                if (tun_rd.valid) o = kv_u(o, tuner_note_name(tun_rd.note), (uint32_t)tuner_note_octave(tun_rd.note));
                 else o = put(o, "-");
                 o = put(o, " tun_cents="); o = fmt_fix(o, (int32_t)(tun_rd.cents * 10.0f + (tun_rd.cents < 0 ? -0.5f : 0.5f)), 1);
                 o = put(o, " tun_hz="); o = fmt_fix(o, (int32_t)(tun_rd.hz * 100.0f + 0.5f), 2);
                 o = put(o, tun_rd.live ? " tun_live=1" : " tun_live=0");
                 o = put(o, tun_idle ? " tun_idle=1" : " tun_idle=0");
             }
-            o = put(o, " tun_us="); o = fmt_u(o, tun_cyc_max / (CYCLES_PER_MS / 1000u));
+            o = kv_u(o, " tun_us=", tun_cyc_max / (CYCLES_PER_MS / 1000u));
             o = put(o, usb_midi_mounted() ? " midi=1" : " midi=0");   /* v41 */
-            o = put(o, " midi_rx="); o = fmt_u(o, midi_rx); o = put(o, " midi_tx="); o = fmt_u(o, midi_tx);
+            o = kv_u(o, " midi_rx=", midi_rx); o = kv_u(o, " midi_tx=", midi_tx);
             {                                              /* v47 */
                 static const char *const bs[4] = {"off", "start", "ready", "linked"};
-                o = put(o, " ble="); o = put(o, bs[ble_state() & 3]);
-                o = put(o, " ble_rx="); o = fmt_u(o, ble_st.rx); o = put(o, " ble_tx="); o = fmt_u(o, ble_st.tx);
-                o = put(o, " ble_msgs="); o = fmt_u(o, ble_st.msgs);
-                o = put(o, " ble_err="); o = fmt_u(o, ble_st.errors + ble_st.overruns + ble_st.dropped);
-                o = put(o, " ble_txdrop="); o = fmt_u(o, ble_st.tx_drop);   /* v50d: apart (text the module had no room for) */
-                o = put(o, " ble_resent="); o = fmt_u(o, ble_st.resent);   /* v50 */
-                o = put(o, " ble_lost="); o = fmt_u(o, ble_st.lost);
-                o = put(o, " ble_bad_in="); o = fmt_u(o, ble_st.bad_in);   /* build 135 */
-                o = put(o, " ble_dup_in="); o = fmt_u(o, ble_st.dup_in);
-                o = put(o, " ble_ack_late="); o = fmt_u(o, ble_st.ack_late);
-                o = put(o, " ble_ovr="); o = fmt_u(o, ble_st.overruns);
+                o = kv_s(o, " ble=", bs[ble_state() & 3]);
+                o = kv_u(o, " ble_rx=", ble_st.rx); o = kv_u(o, " ble_tx=", ble_st.tx);
+                o = kv_u(o, " ble_msgs=", ble_st.msgs);
+                o = kv_u(o, " ble_err=", ble_st.errors + ble_st.overruns + ble_st.dropped);
+                o = kv_u(o, " ble_txdrop=", ble_st.tx_drop);   /* v50d: apart (text the module had no room for) */
+                o = kv_u(o, " ble_resent=", ble_st.resent);    /* v50 */
+                o = kv_u(o, " ble_lost=", ble_st.lost);
+                o = kv_u(o, " ble_bad_in=", ble_st.bad_in);    /* build 135 */
+                o = kv_u(o, " ble_dup_in=", ble_st.dup_in);
+                o = kv_u(o, " ble_ack_late=", ble_st.ack_late);
+                o = kv_u(o, " ble_ovr=", ble_st.overruns);
                 o = put(o, ble_host() ? " ble_host=1" : " ble_host=0");   /* v48: the Manager over Bluetooth */
             }
-            o = put(o, " bpm="); o = fmt_u(o, tap_beat ? (60000u + tap_beat / 2u) / tap_beat : 0u);
-            o = put(o, " scene="); o = fmt_u(o, (uint32_t)scene_cur + 1);   /* v42 */
+            o = kv_u(o, " bpm=", tap_beat ? (60000u + tap_beat / 2u) / tap_beat : 0u);
+            o = kv_u(o, " scene=", (uint32_t)scene_cur + 1);   /* v42 */
             {                                              /* v45 */
                 static const char *const ls[6] = {"empty", "rec", "play", "dub", "stop", "arm"};   /* (build 140: arm) */
-                o = put(o, " loop="); o = put(o, ls[LP.state % 6]);
-                o = put(o, " loop_len_ms="); o = fmt_u(o, LP.len / 48u);
-                o = put(o, " loop_pos_ms="); o = fmt_u(o, LP.pos / 48u);
-                o = put(o, " loop_undo="); o = fmt_u(o, (uint32_t)((LP.can_undo > 0) | (LP.can_redo > 0) << 1 | LP.layer << 2));
+                o = kv_s(o, " loop=", ls[LP.state % 6]);
+                o = kv_u(o, " loop_len_ms=", LP.len / 48u);
+                o = kv_u(o, " loop_pos_ms=", LP.pos / 48u);
+                o = kv_u(o, " loop_undo=", (uint32_t)((LP.can_undo > 0) | (LP.can_redo > 0) << 1 | LP.layer << 2));
                 /* build 140: the levels of undo / redo; reverse | half speed << 1 | stopping << 2; the waveform's count */
-                o = put(o, " loop_levels="); o = fmt_u(o, (uint32_t)LP.can_undo); *o++ = '/'; o = fmt_u(o, (uint32_t)LP.can_redo);
-                o = put(o, " loop_play="); o = fmt_u(o, (uint32_t)(LP.rev | LP.half << 1 | (LP.stopping ? 4 : 0)));
-                o = put(o, " loop_wave="); o = fmt_u(o, loop_peak_gen);
+                o = kv_u(o, " loop_levels=", (uint32_t)LP.can_undo); *o++ = '/'; o = fmt_u(o, (uint32_t)LP.can_redo);
+                o = kv_u(o, " loop_play=", (uint32_t)(LP.rev | LP.half << 1 | (LP.stopping ? 4 : 0)));
+                o = kv_u(o, " loop_wave=", loop_peak_gen);
             }
-            o = put(o, " drums="); o = fmt_u(o, (uint32_t)dr_on);   /* v51 */
-            o = put(o, " cc="); o = fmt_u(o, (uint32_t)nccg); *o++ = '/'; o = fmt_u(o, (uint32_t)nccp);   /* v55 */
-            o = put(o, " fsm="); o = fmt_u(o, fsm_sum());          /* build 120: the Per Preset footswitches (fsmap.h) */
-            o = put(o, " cc_learn="); o = fmt_u(o, (uint32_t)cc_learn_on);
-            o = put(o, " exp_learn="); o = fmt_u(o, (uint32_t)exp_learn_slot());   /* build 89: 0, 1 A, 2 B */
+            o = kv_u(o, " drums=", (uint32_t)dr_on);       /* v51 */
+            o = kv_u(o, " cc=", (uint32_t)nccg); *o++ = '/'; o = fmt_u(o, (uint32_t)nccp);   /* v55 */
+            o = kv_u(o, " fsm=", fsm_sum());               /* build 120: the Per Preset footswitches (fsmap.h) */
+            o = kv_u(o, " cc_learn=", (uint32_t)cc_learn_on);
+            o = kv_u(o, " exp_learn=", (uint32_t)exp_learn_slot());   /* build 89: 0, 1 A, 2 B */
             o = exp_status(o);                             /* v60: model=, exp= (expr.h) */
-            o = put(o, " btn_learn="); o = bind_listen < 0 ? put(o, "-") : put(o, skeys_name(&bmap[bind_listen]) + 4);
-            o = put(o, " fs_mode="); o = fmt_u(o, (uint32_t)sidx(&s_fs_mode));   /* v43: 0 presets 1 scenes 2 stomp */
-            o = put(o, " scene_vals="); o = fmt_u(o, (uint32_t)scene_vals);
-            o = put(o, " preset="); o = fmt_u(o, (uint32_t)(preset_cur + 1));
-            o = put(o, " pgen="); o = fmt_u(o, preset_list_gen);   /* build 131: the preset list / settings changed (#70) */
-            o = put(o, " sgen="); o = fmt_u(o, settings_gen);
+            o = kv_s(o, " btn_learn=", bind_listen < 0 ? "-" : skeys_name(&bmap[bind_listen]) + 4);
+            o = kv_u(o, " fs_mode=", (uint32_t)sidx(&s_fs_mode));   /* v43: 0 presets 1 scenes 2 stomp */
+            o = kv_u(o, " scene_vals=", (uint32_t)scene_vals);
+            o = kv_u(o, " preset=", (uint32_t)(preset_cur + 1));
+            o = kv_u(o, " pgen=", preset_list_gen);        /* build 131: the preset list / settings changed (#70) */
+            o = kv_u(o, " sgen=", settings_gen);
             o = put(o, p_edited() ? " edited=1" : " edited=0");
-            o = put(o, " enc="); o = fmt_u(o, enc_raw[0]); o = put(o, "/"); o = fmt_u(o, enc_raw[1]);
-            o = put(o, " knob="); o = fmt_u(o, IN.vol_kv < 0 ? 0 : (uint32_t)IN.vol_kv);
+            o = kv_u(o, " enc=", enc_raw[0]); *o++ = '/'; o = fmt_u(o, enc_raw[1]);
+            o = kv_u(o, " knob=", IN.vol_kv < 0 ? 0 : (uint32_t)IN.vol_kv);
             int odt = (int)(od_type + 0.5f), tsel[5] = {odt, eq_t(), (int)(mod_type + 0.5f), (int)(delay_type + 0.5f), (int)(rev_type + 0.5f)};
             static const uint8_t tbase[5] = {0, 20, 30, 50, 70};
             for (unsigned i = 0; i < NKEYS; i++) {
@@ -4621,37 +4800,37 @@ int main(void)
             o = put(o, " pass_ms_max="); o = fmt_ms(o, pass_cyc_max);
             o = put(o, " dma_ms_max="); o = fmt_ms(o, lcd_st.dma_cyc_max);
             o = put(o, " cpu_send_ms_max="); o = fmt_ms(o, lcd_st.cpu_cyc_max);
-            o = put(o, " px_dma="); o = fmt_u(o, lcd_st.dma_px);
-            o = put(o, " px_cpu="); o = fmt_u(o, lcd_st.cpu_px);
-            o = put(o, " draw_waits="); o = fmt_u(o, lcd_st.draw_waits);                 /* v44 */
+            o = kv_u(o, " px_dma=", lcd_st.dma_px);
+            o = kv_u(o, " px_cpu=", lcd_st.cpu_px);
+            o = kv_u(o, " draw_waits=", lcd_st.draw_waits);                 /* v44 */
             o = put(o, " draw_wait_ms_max="); o = fmt_ms(o, lcd_st.draw_wait_cyc_max);
             ui_cyc_max = pass_cyc_max = lcd_st.dma_cyc_max = lcd_st.cpu_cyc_max = lcd_st.draw_wait_cyc_max = 0;
-            o = put(o, " theme="); o = fmt_u(o, (uint32_t)(set_theme + 0.5f));
+            o = kv_u(o, " theme=", (uint32_t)(set_theme + 0.5f));
             {
                 struct usb_audio_stats ua;
                 usb_audio_get_stats(&ua);
-                o = put(o, " ua_rec="); o = fmt_u(o, ua.rec);
-                o = put(o, " ua_play="); o = fmt_u(o, ua.play);
-                o = put(o, " ua_fifo="); o = fmt_u(o, ua.play_fifo);
-                o = put(o, " ua_under="); o = fmt_u(o, ua.underruns);
-                o = put(o, " ua_blocks="); o = fmt_u(o, ua.rec_blocks); *o++ = '/'; o = fmt_u(o, ua.play_blocks);
+                o = kv_u(o, " ua_rec=", ua.rec);
+                o = kv_u(o, " ua_play=", ua.play);
+                o = kv_u(o, " ua_fifo=", ua.play_fifo);
+                o = kv_u(o, " ua_under=", ua.underruns);
+                o = kv_u(o, " ua_blocks=", ua.rec_blocks); *o++ = '/'; o = fmt_u(o, ua.play_blocks);
                 o = put(o, " ua_db="); o = put(o, ua.rec_mute ? "mute" : ""); if (!ua.rec_mute) o = fmt_fix(o, ua.rec_db, 0);
                 *o++ = '/'; o = put(o, ua.play_mute ? "mute" : ""); if (!ua.play_mute) o = fmt_fix(o, ua.play_db, 0);
             }
             {
                 const struct power_status *ps = power_get();
                 o = put(o, " bat="); o = ps->pct < 0 ? put(o, "?") : fmt_u(o, (uint32_t)ps->pct);
-                o = put(o, " bat_now="); o = fmt_u(o, (uint32_t)ps->pct_now);
-                o = put(o, " bat_mv="); o = fmt_u(o, (uint32_t)ps->mv);
+                o = kv_u(o, " bat_now=", (uint32_t)ps->pct_now);
+                o = kv_u(o, " bat_mv=", (uint32_t)ps->mv);
                 o = put(o, " bat_adc="); o = fmt_fix(o, ps->adc10, 1);
                 o = put(o, " bat_raw="); o = fmt_fix(o, ps->raw10, 1);   /* build 129: 12 bits, x10 */
-                o = put(o, " bat_mvf="); o = fmt_u(o, (uint32_t)ps->mv_fine);
-                o = put(o, " vbus="); o = fmt_u(o, ps->vbus);
-                o = put(o, " host="); o = fmt_u(o, ps->host);
-                o = put(o, " charging="); o = fmt_u(o, ps->charging);
-                o = put(o, " paused="); o = fmt_u(o, ps->paused);
-                o = put(o, " gpio2_20="); o = fmt_u(o, ps->gpio2_20);
-                o = put(o, " charge_usb="); o = fmt_u(o, set_charge_usb > 0.5f);
+                o = kv_u(o, " bat_mvf=", (uint32_t)ps->mv_fine);
+                o = kv_u(o, " vbus=", ps->vbus);
+                o = kv_u(o, " host=", ps->host);
+                o = kv_u(o, " charging=", ps->charging);
+                o = kv_u(o, " paused=", ps->paused);
+                o = kv_u(o, " gpio2_20=", ps->gpio2_20);
+                o = kv_u(o, " charge_usb=", set_charge_usb > 0.5f);
             }
             for (int k = 0; k < 4; k++) {                  /* (build 139: nam2= / ir2=, the second Amp's / Cab's, while
                                                               it is in the chain) */
@@ -4663,7 +4842,7 @@ int main(void)
                 else for (const char *q = pk->name; *q; q++) *o++ = *q == ' ' ? '_' : *q;   /* <= 47 */
                 *o = 0;
             }
-            o = put(o, " ir_skip="); o = fmt_u(o, ir_skipped());   /* the IR's leading silence dropped (samples) */
+            o = kv_u(o, " ir_skip=", ir_skipped());        /* the IR's leading silence dropped (samples) */
             o = nz_status(o);                              /* #98: nz= nz_learn= (levels.h) */
             o = put(o, "\r\n");
             if (usb_connected()) usb_write(b);

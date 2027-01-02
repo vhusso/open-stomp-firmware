@@ -15,9 +15,11 @@ Indirect calls (blx rN) are listed: their targets are the DSP's own (libdsp, all
   python3 tests/res_check.py firmware/build/v7-ui.elf        -> "PASS ..." or what reads it, exit 1
 Also used by tests/emu_flash.py (reachable()), which checks the reads the emulator sees at run time.
 """
+from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 
 RES_LO, RES_HI = 0x600C0000, 0x60100000
 # what main.c hands to interrupt code (audio.c's processor, tick and watch)
@@ -36,9 +38,10 @@ def objdump(elf, *args):
 
 def image(elf):
     """ITCM contents (address -> bytes), from the ELF's sections below 0x40000."""
-    out = subprocess.run(["arm-none-eabi-objcopy", "-O", "binary", "-R", ".res", elf, "/dev/stdout"],
-                         capture_output=True, check=True).stdout
-    return out
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "itcm.bin"
+        subprocess.run(["arm-none-eabi-objcopy", "-O", "binary", "-R", ".res", elf, str(out)], check=True)
+        return out.read_bytes()
 
 
 def parse(elf):

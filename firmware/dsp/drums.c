@@ -3,6 +3,16 @@
 
 #define FS 48000.0f
 #define MIX 0.45f                   /* the voices together peak just under 1 at level 1 (Disco: 2.15 before) */
+#define KIT_INV16 (1.0f / 32768.0f)
+#define KIT_CHOKE_K 0.995f          /* ~8 ms exponential choke decay (0.995^384 ~ -17 dB) */
+#define KIT_TAIL_K 0.96f            /* ~0.5 ms retrigger continuity fade */
+#ifdef __GNUC__
+#define DR_COLD __attribute__((noinline, cold))
+#define DR_BARRIER() __asm__ volatile("" ::: "memory")
+#else
+#define DR_COLD
+#define DR_BARRIER() ((void)0)
+#endif
 
 /* Patterns: one string a voice (kick, snare, closed hat, open hat, rim), `len` steps each (or NULL: silent).
  * X accent (1.0), x hit (0.7), o ghost (0.4), . rest. */
@@ -107,6 +117,90 @@ void drums_init(struct drums *D)
 }
 
 void drums_cmd(struct drums *D, int start) { D->cmd = start ? 1 : 2; }
+void drums_set_kit(struct drums *D, const struct drum_kit *K)
+{
+    DR_BARRIER();
+    D->kit = K;
+    DR_BARRIER();
+    D->kit_gen++;
+}
+
+static uint32_t rd_u32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static float rd_f32(const uint8_t *p)
+{
+    union { uint32_t u; float f; } v;
+    v.u = rd_u32(p);
+    return v.f;
+}
+
+DR_COLD static int kit_parse(const void *blob, size_t len, struct drum_voice_sample tmp[DR_VOICES], uint32_t *total_out)
+{
+    const size_t min_len = DRUMS_KIT_HDR_SIZE + (size_t)DR_VOICES * 16u;
+    if (!blob || len < min_len) return 0;
+    const uint8_t *p = (const uint8_t *)blob;
+    if (p[0] != 'O' || p[1] != 'S' || p[2] != 'K' || p[3] != 'T') return 0;
+    if (rd_u32(p + 4) != 1u || rd_u32(p + 8) != 48000u || rd_u32(p + 12) != (uint32_t)DR_VOICES) return 0;
+    if (rd_u32(p + 20) != 0u) return 0;
+    uint32_t total = rd_u32(p + 16);
+    if (total > DRUMS_KIT_MAX_SAMPLES) return 0;
+    if (len - min_len < (size_t)total * 2u) return 0;
+    const uint8_t *vt = p + DRUMS_KIT_HDR_SIZE;
+    for (int v = 0; v < DR_VOICES; v++, vt += 16) {
+        uint32_t off = rd_u32(vt);
+        uint32_t vlen = rd_u32(vt + 4);
+        float gain = rd_f32(vt + 8);
+        uint32_t choke = rd_u32(vt + 12);
+        if (off > total || vlen > total - off) return 0;
+        if (!(gain >= 0.0f && gain <= 4.0f)) return 0;
+        tmp[v].offset = off;
+        tmp[v].length = vlen;
+        tmp[v].gain = gain;
+        tmp[v].choke_mask = choke & ~(1u << v) & ((1u << DR_VOICES) - 1u);
+    }
+    *total_out = total;
+    return 1;
+}
+
+DR_COLD int drums_kit_check(const void *blob, size_t len)
+{
+    struct drum_voice_sample tmp[DR_VOICES];
+    uint32_t total = 0;
+    return kit_parse(blob, len, tmp, &total);
+}
+
+DR_COLD int drums_kit_load(struct drum_kit *K, const void *blob, size_t len)
+{
+    const size_t min_len = DRUMS_KIT_HDR_SIZE + (size_t)DR_VOICES * 16u;
+    if (!K) return 0;
+    K->name[0] = '\0';
+    K->total_samples = 0;
+    for (int v = 0; v < DR_VOICES; v++) K->v[v] = (struct drum_voice_sample){0};
+    struct drum_voice_sample tmp[DR_VOICES];
+    uint32_t total = 0;
+    if (!kit_parse(blob, len, tmp, &total)) return 0;
+    const uint8_t *p = (const uint8_t *)blob;
+    for (size_t i = 0; i < DRUMS_KIT_NAME_MAX - 1u; i++) K->name[i] = (char)p[24u + i];
+    K->name[DRUMS_KIT_NAME_MAX - 1u] = '\0';
+    for (int v = 0; v < DR_VOICES; v++) K->v[v] = tmp[v];
+    const uint8_t *src = p + min_len;
+    for (uint32_t i = 0; i < total; i++, src += 2) {
+        K->pcm[i] = (int16_t)((uint16_t)src[0] | ((uint16_t)src[1] << 8));
+    }
+    K->total_samples = total;
+    return 1;
+}
+
+DR_COLD static void kit_reset_voices(struct drums *D, const struct drum_kit *K)
+{
+    for (int v = 0; v < DR_VOICES; v++) {
+        D->sv[v] = (struct drum_sv){0};
+        D->sv[v].pos = K ? K->v[v].length : 0u;
+    }
+}
 
 static inline float absf(float x) { return x < 0.0f ? -x : x; }
 static inline float sin01(float p)                         /* sin(2 pi p), p in [0, 1): a refined parabola (~0.1 %) */
@@ -125,6 +219,25 @@ static inline float noise(struct drums *D)
 
 static void hit(struct drums *D, int v, float vel)
 {
+    const struct drum_kit *K = D->cur_kit;
+    if (K) {
+        const struct drum_voice_sample *vs = &K->v[v];
+        uint32_t cm = vs->choke_mask;
+        for (int c = 0; cm && c < DR_VOICES; c++, cm >>= 1) {
+            if ((cm & 1u) && D->sv[c].pos < K->v[c].length) D->sv[c].choking = 1;
+        }
+        if (vs->length == 0 || vs->gain <= 0.0f) return;
+        struct drum_sv *sv = &D->sv[v];
+        if (sv->pos < vs->length) sv->tail += sv->prev;    /* seamless continuity on rapid retrigger */
+        sv->pos = 0;
+        sv->gain = vel * vs->gain * KIT_INV16;
+        sv->env = 1.0f;
+        sv->lp = 0.0f;
+        sv->lpa = 0.45f + 0.55f * vel;                     /* accents bright (1.0), ghosts warmer (0.67) */
+        sv->prev = 0.0f;
+        sv->choking = 0;
+        return;
+    }
     switch (v) {
     case DR_KICK: D->k_ph = 0.0f; D->k_penv = 1.0f; D->k_amp = vel; D->k_click = vel; break;
     case DR_SNARE: D->s_tamp = vel * 0.55f; D->s_namp = vel; break;
@@ -143,7 +256,7 @@ static float step_len(const struct pattern *P, float bpm, uint32_t step)
     return base;
 }
 
-static void step_start(struct drums *D)                    /* the step at D->step begins: its hits, its length */
+DR_COLD static void step_start(struct drums *D)                    /* the step at D->step begins: its hits, its length */
 {
     int pi = D->pat;
     if (pi < 0 || pi >= NPATS) pi = 0;
@@ -197,10 +310,64 @@ void drums_process(struct drums *D, float *out, int n)
         if (c == 1) { D->run = 1; D->step = 0; D->steps = 0; D->t = 0.0f; D->clock = 0; }
         else D->run = 0;
     }
+    uint32_t gen = D->kit_gen;
+    if (gen != D->cur_gen) {
+        DR_BARRIER();
+        const struct drum_kit *K = D->kit;
+        D->cur_gen = gen;
+        D->cur_kit = K;
+        kit_reset_voices(D, K);
+        D->k_amp = D->k_click = D->s_tamp = D->s_namp = D->h_amp = D->oh_amp = D->r_amp = 0.0f;
+        D->active = 0.0f;
+    }
+    const struct drum_kit *K = D->cur_kit;
     float g0 = D->g, g1 = D->level, dg = (g1 - g0) / (float)n;
     D->g = g1;
     if (!D->run && D->active < 1e-5f) {                    /* stopped and rung out: nothing to compute */
         for (int i = 0; i < n; i++) out[i] = 0.0f;
+        return;
+    }
+    if (K) {
+        for (int i = 0; i < n; i++) {
+            if (D->run && D->t <= 0.0f) {
+                step_start(D);
+                D->step++;
+                D->steps++;
+            }
+            if (D->run) { D->t -= 1.0f; D->clock++; }
+            float y = 0.0f;
+            for (int v = 0; v < DR_VOICES; v++) {
+                struct drum_sv *sv = &D->sv[v];
+                const struct drum_voice_sample *vs = &K->v[v];
+                if (sv->pos < vs->length) {
+                    float s = (float)K->pcm[vs->offset + sv->pos++];
+                    sv->lp += sv->lpa * (s - sv->lp);
+                    float vy = sv->lp * sv->gain * sv->env;
+                    sv->prev = vy;
+                    y += vy;
+                    if (sv->choking) {
+                        sv->env *= KIT_CHOKE_K;
+                        if (sv->env < 1e-4f) {
+                            sv->pos = vs->length;
+                            sv->env = 0.0f;
+                            sv->choking = 0;
+                        }
+                    }
+                }
+                if (sv->tail != 0.0f) {
+                    y += sv->tail;
+                    sv->tail *= KIT_TAIL_K;
+                    if (absf(sv->tail) < 1e-5f) sv->tail = 0.0f;
+                }
+            }
+            out[i] = y * MIX * (g0 + dg * (float)(i + 1));
+        }
+        float act = 0.0f;
+        for (int v = 0; v < DR_VOICES; v++) {
+            if (D->sv[v].pos < K->v[v].length) act += D->sv[v].env;
+            act += absf(D->sv[v].tail);
+        }
+        D->active = act;
         return;
     }
     const float kf0 = 48.0f / FS, kf1 = (165.0f - 48.0f) / FS, sf1 = 185.0f / FS, sf2 = 330.0f / FS, rf = 1700.0f / FS;

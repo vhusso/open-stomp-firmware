@@ -80,7 +80,7 @@ static struct ui_theme T = {"Midnight", C565(12, 14, 18), C565(26, 30, 37), C565
 #define F_BODY    (&font_body)
 #define F_SMALL   (&font_small)
 
-static struct ui_block BB[UI_MAXB + 1];   /* the chain's blocks (a copy), then [XP]: a page opened from Settings (global EQ) */
+static struct ui_block BB[UI_MAXB + 1] UI_OCRAM;   /* the chain's blocks (a copy), then [XP]: a page opened from Settings (global EQ) */
 static const struct ui_block *B = BB;
 static int NB;                  /* the module buttons' blocks (footswitch jobs count these) */
 static int NI;                  /* v58: all the blocks (the eight and the copies) */

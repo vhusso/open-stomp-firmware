@@ -14,9 +14,10 @@
 #include "../drivers/fxstore.h"
 #include "../drivers/shellstore.h"
 #include "../drivers/slots.h"
+#include "../drivers/unlz.h"
 
 const uint8_t fxpack_z[4]; uint8_t fxpack_ram[4];
-uint32_t unlz(const uint8_t *s, uint32_t zn, uint8_t *d, uint32_t n) { (void)s; (void)zn; (void)d; (void)n; return 0; }
+uint32_t unlz(const uint8_t *s, uint32_t zn, uint8_t *d, uint32_t n, enum unlz_profile profile) { (void)profile; (void)s; (void)zn; (void)d; (void)n; return 0; }
 uint32_t fxmods_ram_room(int k) { (void)k; return ~0u; }
 uint32_t fxmods_code_size(void) { return 1u << 20; }
 uint32_t modfx_ram_need(const struct osfx_header *h) { (void)h; return 0; }

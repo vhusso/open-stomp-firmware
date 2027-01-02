@@ -15,8 +15,8 @@ import sys
 from pathlib import Path
 
 FONTS = ("font_note", "font_huge", "font_big", "font_title", "font_body", "font_small")
-LZMA = [{"id": lzma.FILTER_LZMA1, "dict_size": 1 << 20, "lc": 0, "lp": 1, "pb": 1, "nice_len": 273,
-         "mode": lzma.MODE_NORMAL, "mf": lzma.MF_BT4, "depth": 1000}]      # (as fxmods.py: drivers/unlz.c)
+LZMA = [{"id": lzma.FILTER_LZMA1, "dict_size": 1 << 20, "lc": 1, "lp": 0, "pb": 0, "nice_len": 273,
+         "mode": lzma.MODE_NORMAL, "mf": lzma.MF_BT4, "depth": 1000}]      # (UNLZ_FONT in drivers/unlz.c)
 
 
 def read_font(src, name):

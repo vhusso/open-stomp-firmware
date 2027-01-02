@@ -128,12 +128,12 @@ def build_one(kind, t, arena_floats, stereo, cache):
     return f, rep
 
 
-LZMA = [{"id": lzma.FILTER_LZMA1, "dict_size": 1 << 20, "lc": 0, "lp": 1, "pb": 1, "nice_len": 273,
-         "mode": lzma.MODE_NORMAL, "mf": lzma.MF_BT4, "depth": 1000}]      # (lc, lp, pb: fixed in drivers/fxstore.c too)
+LZMA = [{"id": lzma.FILTER_LZMA1, "dict_size": 1 << 20, "lc": 0, "lp": 1, "pb": 1, "nice_len": 48,
+         "mode": lzma.MODE_NORMAL, "mf": lzma.MF_BT2, "depth": 32}]      # (UNLZ_CODE in drivers/unlz.c)
 
 
 def lz(d):
-    """A raw LZMA stream (drivers/fxstore.c unlz unpacks it)"""
+    """A raw LZMA stream (drivers/unlz.c unpacks it with UNLZ_CODE)."""
     return lzma.compress(d, lzma.FORMAT_RAW, filters=LZMA)
 
 

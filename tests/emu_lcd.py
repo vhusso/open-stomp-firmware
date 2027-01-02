@@ -238,7 +238,7 @@ except UcError as e:
 rep = next((int(a.split("=", 1)[1], 16) for a in sys.argv if a.startswith("--report=")), None)
 if rep is not None:
     from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_LR, UC_ARM_REG_SP
-    FRAME, STOP = 0x2003E000, 0x3FF00
+    FRAME, STOP = 0x20240000, 0x3FF00
     mu.mem_write(FRAME, struct.pack("<8I", 0xAAAA0000, 1, 2, 3, 12, 0x0000BEEF, 0x00001234, 0x21000000))
     mu.mem_write(STOP, b"\x00\xbf\x00\xbf")
     mu.reg_write(UC_ARM_REG_R0, FRAME); mu.reg_write(UC_ARM_REG_R1, 3)
