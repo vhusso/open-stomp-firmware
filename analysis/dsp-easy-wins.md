@@ -121,7 +121,11 @@ Adding Hall reverb saves another −12,166 instr/block on top of these totals (e
   - Desktop harness: `fx_check` (exact declared == actual arena for all 5 reverb types + `ARENA == 41,207`), `pool_check` (706,711,837 checks, 0 failed), `chain_check`, `od_check` (144 runs), `light_check`, `cab_check`, `looper_check` (34/34), `tuner_check`, `mathtest`, `drums_check` (9/9), `ui_preview`, and `dsp_exact.sh 9550fa4` (**IDENTICAL**).
 - **Future `fork/sample-drums` integration dry-run (`git merge-tree`)**:
   - Only `firmware/dsp/pconv.h` and `firmware/dsp/ir_conv.cpp` conflict (where `fork/sample-drums` has `fe8f919` lazy buffer binding, which `perf/dsp-easy-wins` supersedes cleanly). Zero conflicts in `main.c`, `os_dsp.cpp`, `os_fx.h`, `fx_types.h`, or `ir_check.cpp`.
-- **Not yet run locally**: pinned Linux Nix/QEMU CI (`tests/run_all.sh` on Linux GCC 15.3.1, including Linux `eq_check`, `sdk_check` Red Drive, and `shell_check` under pinned QEMU).
+- **Pinned Linux Nix/QEMU CI (fork draft PR #3)**:
+  - Passed **100 % green** (`Firmware/build`, 6m33s at `5ca3b71`) covering Linux GCC 15.3.1 (`eq_check`, `sdk_check`), pinned QEMU (`fxdsp_check`, `modfx_check`, `shell_check`, `shell_sdk`), Rust `flash_parity`, `sdk_cost`, `res_check`, `emu_*`, and `guide_screens --check`.
+- **Automated ARM DSP invariants & hardware benchmark tooling**:
+  - `tests/emu_dsp_invariants.py` (wired into `tests/run_all.sh`): verifies compiled ARM `proc()` keeps `dsp_params` in OCRAM and updates `x[]`/`mk[]`/`row[]`/`st_mono[]` live during reorder ducks, asserts ISR stack HWM `<= 2,048 B` (`1,672 B` measured), checks ARM Cab IR & Light Amp accuracy vs float64 on both engines (`-134.8 dB` / `-128.1 dB`), and checks 1,000-cycle ARM Cab Length exact restoration (`0 ULP` drift on both engines).
+  - `tools/pedal_bench.py` + `tests/pedal_bench_check.py` (wired into `tests/run_all.sh`): zero-dependency USB-CDC hardware benchmark runner (macOS & Linux auto-detect, strictly in-RAM scenarios by default, auto-restores starting preset & settings) with `smoke`, `run`, and `compare` Markdown reporting. Every scenario command was verified against real compiled `v7-ui.elf` `command()` replies.
 
 ## Trade-offs and Design Decisions
 
@@ -132,11 +136,10 @@ Adding Hall reverb saves another −12,166 instr/block on top of these totals (e
 
 ## Hardware Validation Checklist (Pending Pedal Arrival)
 
-1. Verify real CPU load (`prof` / per-block DSP %) on dense presets (NAM + Cab 4096 + Hall + G10 EQ) confirms instruction savings translate to hardware cycle reductions without cache stalls.
+1. Run `tools/pedal_bench.py smoke` and `tools/pedal_bench.py run --label <stage> --out <stage>.json` on Stock, Stage 1 (`fork/full-optimization`), and Stage 2 (`perf/dsp-easy-wins`), then compare with `tools/pedal_bench.py compare stage1.json stage2.json --md comparison.md` to confirm instruction savings translate to real hardware `prof` CPU% reductions without cache stalls.
 2. Measure ISR stack high-water mark under worst-case chain (Cab 4096 + stereo Room + NAM).
 3. A/B listen to Cab IR (512…4096) and Light Amp, test live Cab Length adjustments and IR loads during playback.
-4. Stress-test free-chain reordering, stereo/mono transitions, reverb switching (including Plate/Shimmer), and installed module type changes while playing.
-5. Run pinned Linux Nix/QEMU CI on the fork before proposing any commits upstream.
+4. Stress-test free-chain reordering, stereo/mono transitions, reverb switching (including Plate/Shimmer), and installed module type changes while playing (optionally with `--include-settings` and `--with-drums`).
 
 ## Staged Hardware & Upstream Strategy
 
