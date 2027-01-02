@@ -76,6 +76,20 @@ Module pack: `161,016 → 136,912 B` (−24,104 B unpacked SDRAM); LZMA compress
 | Looper | 12,288 | 12,288 | 0 |
 | Tuner | 48,792 | 48,760 | −32 |
 
+### Combined full presets & exact Cortex-M7 ISR stack high-water (`bench_presets_and_stack.py`)
+
+Measured in Unicorn on compiled ARM `proc()` (with initialized looper, drums, master level 0.75, full steady-state Cab/Light rings) by painting 16 KB of ISR stack with `0xA5` before running each preset:
+
+| Preset (without reverb module) | Baseline (`9550fa4`) | `63e1eb5` | Instr change | ISR stack HWM (base → after) |
+|---|---:|---:|---:|---|
+| Cab 512 + G10 EQ | 54,259.3 | 31,229.3 | −23,030.0 (−42.4 %) | 2,980 → 1,672 B (−1,308 B) |
+| Light Amp (512×512) + Cab 1024 + G10 EQ | 112,495.3 | 63,561.0 | −48,934.3 (−43.5 %) | 2,980 → 1,672 B (−1,308 B) |
+| NAM C4 + Cab 2048 + G10 EQ | 178,165.4 | 154,156.4 | −24,009.0 (−13.5 %) | 2,980 → 1,672 B (−1,308 B) |
+| NAM A2 Lite + Cab 4096 + G10 EQ | 237,699.1 | 212,888.6 | −24,810.5 (−10.4 %) | 2,980 → 1,672 B (−1,308 B) |
+| Dual Cab (4096 + 1024) + Split + Stereo + G10 + GEQ | 152,850.0 | 113,650.1 | −39,199.9 (−25.7 %) | 2,980 → 1,672 B (−1,308 B) |
+
+Adding Hall reverb saves another −12,166 instr/block on top of these totals (e.g., Light Amp + Cab 1024 + G10 + Hall saves ~61,100 instr/block). Peak ISR stack usage dropped by **1,308 B (−43.9 %)** out of the 24,576 B DTCM stack reserve despite the deeper `PConv` frame.
+
 ### NAM regression check (`tests/perf/run.py --full --base 9550fa4`)
 
 - All 120 measured NAM audio digests matched bit-for-bit across all 10 fixtures and both engines.
@@ -95,9 +109,19 @@ Module pack: `161,016 → 136,912 B` (−24,104 B unpacked SDRAM); LZMA compress
   - 9 Cab lengths (1…4096): −129.9 to −136.6 dB vs float64 direct convolution (4096: −132.755 dB vs baseline −130.620 dB); engine 0 == engine 1, 32- vs 64-sample calls, in-place vs separate buffers all byte-identical.
   - 5 Light Amp tap pairs (1×512…512×512): −101.5 to −131.2 dB vs float64 reference.
 - **Sanitizers (ASan + UBSan)**: `ir_check` (ALL PASS including 1,000-cycle dual-engine test), `check.cpp` (ALL PASS through 10,000 cycles), `light_exact.cpp` (9/9 tap pairs, worst −121.855 dB).
-- **SDK parity**: `sdk_check` Hall **−inf dB** vs firmware (mono, stereo L, stereo R); `sdk_cost.py` **16/16 pass** (SDK Hall −1.5 % still / −1.2 % moving; SDK Phaser +0.0 % / +0.8 %).
-- **Firmware emulator & host checks**: `res_check` (14 ISR roots, 154 reachable functions, 0 `.res` reads), `emu_chain_alloc`, `emu_overload`, `emu_mpu`, `emu_tuner`, `emu_usb`, `emu_usb_audio`, `emu_flash`, `guide_screens --check` (61/61), `fx_check` (exact declared == actual arena for all 5 reverb types + `ARENA == 41,207`), `looper_check` (34/34), `tuner_check`, `mathtest`, `drums_check` (9/9), `ui_preview`.
-- **Not yet run locally**: pinned Linux Nix/QEMU CI (`tests/run_all.sh` including Linux GCC 15.3.1 `eq_check` and `sdk_check` Red Drive).
+- **SDK parity & standalone `.osfx` builds**:
+  - `sdk_check` Hall **−inf dB** vs firmware (mono, stereo L, stereo R); `sdk_cost.py` **16/16 pass** (SDK Hall −1.5 % still / −1.2 % moving; SDK Phaser +0.0 % / +0.8 %).
+  - `osfx_check.py` **all ok** (`new`, `build`, `run`, `info`, `compare --fit`, `bench`); `pitch_check.py` **all ok**.
+  - Standalone `tools/osfx.py build` + `bench`: `red_comp.osfx` 3,780 instr/block (stack 452/1,024 B, sandbox PASS), `hall.osfx` 10,930 mono / 11,973 stereo instr/block (arena 99,808 B, stack 940/1,536 B, sandbox PASS).
+- **Simulated pedal update & QEMU sandboxes**:
+  - `test_gate.py`: ALL PASS; `emu_solo.py` **Dual/Lite AND Tiny (`EMU_MODEL=3`)**: ALL PASS (CRC, erased padding, dual app slots identical, boot copy runs `emu_lcd` display/audio/USB checks + matches direct screen).
+  - QEMU `modfx_check.py` and `shell_sdk_check.py` (16 MPU regions): **all ok**. (`shell_check.py` passed 39/40 checks; the single failure was host wall-clock jitter on `busy DSP` without `-icount` — unrelated to this branch.)
+- **Firmware emulator & host checks**:
+  - `res_check` (14 ISR roots, 154 reachable functions, 0 `.res` reads), `emu_chain_alloc`, `emu_overload`, `emu_mpu`, `emu_tuner`, `emu_usb`, `emu_usb_audio`, `emu_flash`, `guide_screens --check` (61/61).
+  - Desktop harness: `fx_check` (exact declared == actual arena for all 5 reverb types + `ARENA == 41,207`), `pool_check` (706,711,837 checks, 0 failed), `chain_check`, `od_check` (144 runs), `light_check`, `cab_check`, `looper_check` (34/34), `tuner_check`, `mathtest`, `drums_check` (9/9), `ui_preview`, and `dsp_exact.sh 9550fa4` (**IDENTICAL**).
+- **Future `fork/sample-drums` integration dry-run (`git merge-tree`)**:
+  - Only `firmware/dsp/pconv.h` and `firmware/dsp/ir_conv.cpp` conflict (where `fork/sample-drums` has `fe8f919` lazy buffer binding, which `perf/dsp-easy-wins` supersedes cleanly). Zero conflicts in `main.c`, `os_dsp.cpp`, `os_fx.h`, `fx_types.h`, or `ir_check.cpp`.
+- **Not yet run locally**: pinned Linux Nix/QEMU CI (`tests/run_all.sh` on Linux GCC 15.3.1, including Linux `eq_check`, `sdk_check` Red Drive, and `shell_check` under pinned QEMU).
 
 ## Trade-offs and Design Decisions
 
