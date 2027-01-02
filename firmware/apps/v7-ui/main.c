@@ -717,7 +717,12 @@ static int dr_kit_cur, dr_kit_seen = -1, dr_ready;         /* 0: Synth, 1..DR_KI
 static void dr_kit_sync(void);
 UI_COLD static int parse_un(const char *r, uint32_t *v, int n);
 UI_COLD static char *up_begin(char *o, int fx, uint32_t len, uint32_t crc, int keep);
-UI_COLD static char *kit_cmds(char *buf, const char *c);
+UI_COLD static char *kv_u(char *o, const char *k, uint32_t v);
+UI_COLD static char *kv_pct(char *o, const char *k, const char *v);
+UI_COLD static char *kv_s(char *o, const char *k, const char *v);
+UI_COLD static char *kv_i(char *o, const char *k, int v);
+UI_COLD static const char *skip_tok(const char *q);
+static char *kit_cmds(char *buf, const char *c);
 static volatile float dr_gain = 0.5f;
 static int dr_on;                                          /* the main loop's view: started (DR.run follows a block later) */
 static volatile int loop_dr_follow;                        /* build 140: Sync: the loop stopped the drums (its start: back) */
@@ -3647,10 +3652,21 @@ UI_COLD static int parse_un(const char *r, uint32_t *v, int n)
 
 UI_COLD static char *up_begin(char *o, int fx, uint32_t len, uint32_t crc, int keep)
 {
-    static const char ITCM_RO s_ready[] = "ready";
     up.active = 1; up.ble = out_ble; up.len = len; up.got = 0; up.crc = crc; up.last_ms = 0;
     up.dw = 0; up.fx = fx; up.lw = 0; up.keep = keep;
-    return put(o, s_ready);
+    return put(o, "ready");
+}
+
+UI_COLD static char *kv_u(char *o, const char *k, uint32_t v) { return fmt_u(put(o, k), v); }
+UI_COLD static char *kv_pct(char *o, const char *k, const char *v) { return put_pct(put(o, k), v); }
+UI_COLD static char *kv_s(char *o, const char *k, const char *v) { return put(put(o, k), v); }
+UI_COLD static char *kv_i(char *o, const char *k, int v) { return put_int(put(o, k), v); }
+UI_COLD static const char *skip_tok(const char *q)
+{
+    while (*q == ' ') q++;
+    while (*q && *q != ' ') q++;
+    while (*q == ' ') q++;
+    return q;
 }
 
 static void dr_kits_scan(void)
@@ -3703,42 +3719,32 @@ static void dr_kit_sync(void)
 
 static char *accept_kitput(char *b)
 {
-    static const char ITCM_RO s_err[] = "err kitput ", ITCM_RO s_ok[] = "ok kitput ",
-                              ITCM_RO s_crc[] = "crc", ITCM_RO s_bad[] = "not a kit",
-                              ITCM_RO s_full[] = "full", ITCM_RO s_fl[] = "flash",
-                              ITCM_RO s_msg[] = "Drum kit saved";
-    char *o = put(b, s_err);
+    char *o = put(b, "err kitput ");
     const uint32_t i = (uint32_t)up.keep;
-    if (crc32_image(rx_buf, up.len, CRC_NO_SKIP) != up.crc) return put(o, s_crc);
-    if (!drums_kit_check(rx_buf, up.len)) return put(o, s_bad);
+    if (crc32_image(rx_buf, up.len, CRC_NO_SKIP) != up.crc) return put(o, "crc");
+    if (!drums_kit_check(rx_buf, up.len)) return put(o, "not a kit");
     char nm[DRUMS_KIT_NAME_MAX];
     for (size_t k = 0; k < DRUMS_KIT_NAME_MAX - 1u; k++) nm[k] = (char)rx_buf[24u + k];
     nm[DRUMS_KIT_NAME_MAX - 1u] = 0;
     const int e = pool_put(POOL_KIT, i, nm, rx_buf, up.len, up.crc);
-    if (e) return put(o, e == POOL_FULL ? s_full : s_fl);
+    if (e) return put(o, e == POOL_FULL ? "full" : "flash");
     int ok = dr_kit_apply(up.len, (int)i + 1);
     dr_kits_scan();
     dr_kit_seen = dr_kit_cur;
     s_dr_kit = (float)dr_kit_cur;
-    if (ok) ui_message(s_msg, dr_kit.name);
-    o = put(b, s_ok); o = fmt_u(o, i + 1u); *o++ = ' ';
+    if (ok) ui_message("Drum kit saved", dr_kit.name);
+    o = kv_u(b, "ok kitput ", i + 1u); *o++ = ' ';
     return put_pct(o, dr_kit.name);
 }
 
-UI_COLD static char *kit_cmds(char *buf, const char *c)
+static char *kit_cmds(char *buf, const char *c)
 {
-    static const char ITCM_RO w_list[] = "kitlist", ITCM_RO w_put[] = "kitput", ITCM_RO w_del[] = "kitdel",
-                              ITCM_RO s_cur[] = "kitlist cur=", ITCM_RO s_max[] = " max=",
-                              ITCM_RO s_err[] = "err ", ITCM_RO s_ok[] = "ok ",
-                              ITCM_RO s_put[] = "kitput ", ITCM_RO s_del[] = "kitdel ",
-                              ITCM_RO s_uput[] = "<slot> <len> <crc32>", ITCM_RO s_udel[] = "<slot>",
-                              ITCM_RO s_sz[] = "size", ITCM_RO s_sl[] = "slot", ITCM_RO s_fl[] = "flash";
     char *o = buf;
     const char *r, *cmd = 0, *msg = 0;
-    if (word(c, w_list)) {
+    if (word(c, "kitlist")) {
         dr_kits_scan();
-        o = put(o, s_cur); o = fmt_u(o, (uint32_t)dr_kit_cur);
-        o = put(o, s_max); o = fmt_u(o, DRUMS_KIT_FILE_MAX);
+        o = kv_u(o, "kitlist cur=", (uint32_t)dr_kit_cur);
+        o = kv_u(o, " max=", DRUMS_KIT_FILE_MAX);
         for (int i = 0; i < DR_KIT_SLOTS; i++) {
             if (!dr_kit_used[i]) continue;
             o = out_room(buf, o);
@@ -3746,26 +3752,26 @@ UI_COLD static char *kit_cmds(char *buf, const char *c)
         }
         return o;
     }
-    if ((r = word(c, w_put))) {
+    if ((r = word(c, "kitput"))) {
         uint32_t v[3] = {0, 0, 0};
-        cmd = s_put;
-        if (!parse_un(r, v, 3)) msg = s_uput;
-        else if (!flash_ok || !v[0] || v[0] > DR_KIT_SLOTS || v[1] < DRUMS_KIT_HDR_SIZE + DR_VOICES * 16u || v[1] > DRUMS_KIT_FILE_MAX) msg = s_sz;
+        cmd = "kitput ";
+        if (!parse_un(r, v, 3)) msg = "<slot> <len> <crc32>";
+        else if (!flash_ok || !v[0] || v[0] > DR_KIT_SLOTS || v[1] < DRUMS_KIT_HDR_SIZE + DR_VOICES * 16u || v[1] > DRUMS_KIT_FILE_MAX) msg = "size";
         else return up_begin(o, 4, v[1], v[2], (int)v[0] - 1);
-    } else if ((r = word(c, w_del))) {
+    } else if ((r = word(c, "kitdel"))) {
         uint32_t slot = 0;
-        cmd = s_del;
-        if (!parse_un(r, &slot, 1)) msg = s_udel;
-        else if (!flash_ok || !slot || slot > DR_KIT_SLOTS) msg = s_sl;
-        else if (pool_del(POOL_KIT, slot - 1u)) msg = s_fl;
+        cmd = "kitdel ";
+        if (!parse_un(r, &slot, 1)) msg = "<slot>";
+        else if (!flash_ok || !slot || slot > DR_KIT_SLOTS) msg = "slot";
+        else if (pool_del(POOL_KIT, slot - 1u)) msg = "flash";
         else {
             dr_kits_scan();
             if (dr_kit_cur == (int)slot) { drums_set_kit(&DR, 0); dr_kit_cur = 0; }
             if (dr_kit_seen == (int)slot || sidx(&s_dr_kit) == (int)slot) { dr_kit_seen = dr_kit_cur; s_dr_kit = (float)dr_kit_cur; }
-            return fmt_u(put(put(o, s_ok), s_del), slot);
+            return kv_u(o, "ok kitdel ", slot);
         }
     }
-    return msg ? put(put(put(o, s_err), cmd), msg) : 0;
+    return msg ? put(kv_s(o, "err ", cmd), msg) : 0;
 }
 
 UI_COLD static char *accept_light(char *b)                 /* build 195: a fitted filter for slot up.keep; as above */

@@ -57,8 +57,8 @@ static uint32_t fits(int kind)
 }
 UI_COLD static char *pool_usb(char *o, int kind)
 {
-    if (kind == POOL_FX) o = fmt_u(put(o, " free="), pool_free());
-    return fmt_u(put(o, " big="), fits(kind));
+    if (kind == POOL_FX) o = kv_u(o, " free=", pool_free());
+    return kv_u(o, " big=", fits(kind));
 }
 /* build 195: the shared storage (drivers/pool.h) for the Manager: room | pool | slotat nam|ir | poolraw on | pooldrop slots; o: 0: none of them.
  * lightput <slot> <len> <crc32>: a slot's fitted filter, sent as a file */
@@ -70,10 +70,10 @@ UI_COLD static char *pool_cmds(char *buf, const char *c)
     if (word(c, "room")) {
         static const char *const n[4] = {" fx=", " shell=", " nam=", " ir="};
         static const uint8_t k[4] = {POOL_FX, POOL_SHELL, POOL_NAM, POOL_IR};
-        o = fmt_u(put(o, "room free="), pool_free());
+        o = kv_u(o, "room free=", pool_free());
         for (int i = 0; i < 4; i++) {
             uint32_t v = fits(k[i]), most = i == 2 ? slot_capacity(SLOT_KIND_NAM) : i == 3 ? slot_capacity(SLOT_KIND_IR) : ~0u;
-            o = fmt_u(put(o, n[i]), v > most ? most : v);
+            o = kv_u(o, n[i], v > most ? most : v);
         }
         return o;
     }
@@ -144,13 +144,13 @@ UI_COLD static void command(const char *c)
     for (unsigned i = 0; i < NKEYS; i++)
         if ((r = word(c, keys[i].key)) && parse_float(r, &v)) {
             ctl_set((int)i, v, SRC_USB);
-            o = put(o, "ok "); o = put(o, keys[i].key);
+            o = kv_s(o, "ok ", keys[i].key);
             goto done;
         }
     for (unsigned i = 0; i < NSKEYS; i++)
         if ((r = word(c, skeys[i].key)) && parse_float(r, &v)) {
             *skeys[i].v = v < skeys[i].lo ? skeys[i].lo : v > skeys[i].hi ? skeys[i].hi : v;
-            o = put(o, "ok "); o = put(o, skeys[i].key); o = put(o, " (saved in 1 s)");
+            o = kv_s(kv_s(o, "ok ", skeys[i].key), " (saved in 1 s)", "");
             goto done;
         }
     if ((r = word(c, "theme_color"))) {                   /* theme_color <role> <RRGGBB>: edits the custom theme */
@@ -166,14 +166,14 @@ UI_COLD static void command(const char *c)
         if (role < 0 || nd != 6) { o = put(o, "err theme_color <bg|panel|sel|accent|text|dim|off|track|gate|od|amp|cab|eq|mod|delay|rev> <RRGGBB>"); goto done; }
         if ((int)(set_theme + 0.5f) != UI_THEMES) theme_copy();   /* start from the theme in use */
         tc[role] = (float)v;
-        o = put(o, "ok theme_color "); o = put(o, tc_role[role]); o = put(o, " (Custom theme, saved in 1 s)");
+        o = put(kv_s(o, "ok theme_color ", tc_role[role]), " (Custom theme, saved in 1 s)");
         goto done;
     }
     if (word(c, "theme_copy")) { theme_copy(); o = put(o, "ok theme_copy: the theme in use is now Custom"); goto done; }
     if (word(c, "theme_colors")) {                        /* the theme in use, as theme_color takes them */
         uint16_t rr[TC_N];
         theme_roles(&theme_now, rr);
-        o = put(o, "theme "); o = put(o, theme_now.name);
+        o = kv_s(o, "theme ", theme_now.name);
         for (int i = 0; i < TC_N; i++) {
             *o++ = ' '; o = put(o, tc_role[i]); *o++ = '=';
             if (i >= 8 && !rr[i]) { o = put(o, "default"); continue; }
@@ -191,30 +191,23 @@ UI_COLD static void command(const char *c)
     if (word(c, "settings")) {
         for (unsigned i = 0; i < NSKEYS; i++) {
             ROOM();
-            o = put(o, i ? " " : "settings "); o = put(o, skeys[i].key); *o++ = '=';
+            o = kv_s(o, i ? " " : "settings ", skeys[i].key); *o++ = '=';
             o = fmt_val(o, *skeys[i].v);                   /* (v57b: colours, up to 16777215: whole) */
             o = put(o, *skeys[i].v == set_saved[i] ? "" : " (not saved yet)");
         }
         goto done;
     }
     if ((r = word(c, "ui"))) {
+        static const struct { const char *w; int *p; int8_t v; } ub[] = {
+            {"press", &rem_press, 1}, {"back", &rem_back, 1}, {"sys", &rem_sys, 1},
+            {"savebtn", &rem_save, 1}, {"geqbtn", &rem_geq, 1}, {"hold", &rem_hold, 1},
+            {"fsl", &rem_fs, -1}, {"fsr", &rem_fs, 1}, {"fsboth", &rem_fs, 2}, {"fshold", &rem_fs, 3}};
         const char *a;
-        int dir = (a = word(r + 1, "cw")) ? 1 : (a = word(r + 1, "ccw")) ? -1 : 0;
+        int dir = (a = word(r + 1, "cw")) ? 1 : (a = word(r + 1, "ccw")) ? -1 : 0, hit = 0;
         float n;
-        if (dir) rem_turn += dir * (parse_float(a, &n) ? (int)n : 1);   /* (no count: one step. Before, none: the
-                                                              Manager's Screen page didn't turn, Manager issue #56) */
-        else if (word(r + 1, "press")) rem_press = 1;
-        else if (word(r + 1, "back")) rem_back = 1;
-        else if (word(r + 1, "sys")) rem_sys = 1;
-        else if (word(r + 1, "savebtn")) rem_save = 1;
-        else if (word(r + 1, "geqbtn")) rem_geq = 1;
-        else if (word(r + 1, "hold")) rem_hold = 1;
-        else if (word(r + 1, "fsl")) rem_fs = -1;
-        else if (word(r + 1, "fsr")) rem_fs = 1;
-        else if (word(r + 1, "fsboth")) rem_fs = 2;                  /* both tapped (v43: the next mode) */
-        else if (word(r + 1, "fshold")) rem_fs = 3;                  /* both held: the tuner */
-        else { o = put(o, "? ui cw|ccw|press|back|hold|sys|savebtn|geqbtn|fsl|fsr|fsboth|fshold [n]"); goto done; }
-        o = put(o, "ok ui");
+        if (dir) { rem_turn += dir * (parse_float(a, &n) ? (int)n : 1); hit = 1; }
+        else for (unsigned i = 0; i < 10; i++) if (word(r + 1, ub[i].w)) { *ub[i].p = ub[i].v; hit = 1; break; }
+        o = put(o, hit ? "ok ui" : "? ui cw|ccw|press|back|hold|sys|savebtn|geqbtn|fsl|fsr|fsboth|fshold [n]");
         goto done;
     }
     if ((r = word(c, "tuner"))) {                        /* tuner on|off|toggle (v39) */
@@ -244,13 +237,13 @@ UI_COLD static void command(const char *c)
         int on = word(q, "on") ? 1 : word(q, "off") ? 0 : word(q, "toggle") ? -1 : -2;
         if (b < 0 || on == -2) { o = put(o, "? block gate|od/fx|amp|cab|eq|mod|delay|reverb|1..8 on|off|toggle"); goto done; }
         ctl_block(b, on, SRC_USB);
-        o = put(o, "ok block "); o = put(o, blocks[b].name); o = put(o, *blocks[b].on > 0.5f ? " on" : " off");
+        o = put(kv_s(o, "ok block ", blocks[b].name), *blocks[b].on > 0.5f ? " on" : " off");
         goto done;
     }
     if (word(c, "tap")) { ctl_tap(main_ms, SRC_USB); o = put(o, "ok tap"); goto done; }   /* (v40) */
     if ((r = word(c, "btname"))) {                       /* build 178: btname [text]: the Bluetooth name, "Open Stomp <text>" */
         const char *e = btn_set(r);
-        o = put(o, e ? "err btname: " : "ok btname"); o = put(o, e ? e : "");
+        o = kv_s(o, e ? "err btname: " : "ok btname", e ? e : "");
         goto done;
     }
     if ((r = word(c, "ble"))) {                          /* ble at <AT command> | ble log (v47: bring-up) */
@@ -262,11 +255,11 @@ UI_COLD static void command(const char *c)
         else if ((t = word(a, "rate"))) {                  /* v49c: the module's pace (until power-off) */
             float v = 0;
             if (*t && !parse_float(t + 1, &v)) { o = put(o, "err ble rate <300-11000>"); goto done; }
-            o = put(o, "ok ble rate "); o = fmt_u(o, ble_rate(v > 0 ? (uint32_t)v : 0));
+            o = kv_u(o, "ok ble rate ", ble_rate(v > 0 ? (uint32_t)v : 0));
         } else if ((t = word(a, "burst"))) {               /* v49d: the burst after a pause (until power-off) */
             float v = 0;
             if (*t && !parse_float(t + 1, &v)) { o = put(o, "err ble burst <1-256>"); goto done; }
-            o = put(o, "ok ble burst "); o = fmt_u(o, (uint32_t)ble_burst(v > 0 ? (int)v : 0));
+            o = kv_u(o, "ok ble burst ", (uint32_t)ble_burst(v > 0 ? (int)v : 0));
         } else if ((t = word(a, "blast"))) {               /* v49c: n numbered 50-character lines (a loss test) */
             float v = 0;
             if (!*t || !parse_float(t + 1, &v) || v < 1 || v > 150) { o = put(o, "err ble blast <1-150>"); goto done; }
@@ -328,7 +321,7 @@ UI_COLD static void command(const char *c)
         int sc = word(a, "next") ? ctl_scene_go(0, 1, SRC_USB) : word(a, "prev") ? ctl_scene_go(0, -1, SRC_USB)
                : *a >= '1' && *a <= '0' + SCENES && !a[1] ? ctl_scene(*a - '1', SRC_USB) : -2;
         if (sc == -2) { o = put(o, "? scene 1..4|next|prev"); goto done; }
-        o = put(o, "ok scene "); o = fmt_u(o, (uint32_t)sc + 1);
+        o = kv_u(o, "ok scene ", (uint32_t)sc + 1);
         goto done;
     }
     if ((r = word(c, "events"))) {                       /* events on|off (v40): changes as "ev k=v" lines */
@@ -353,15 +346,15 @@ UI_COLD static void command(const char *c)
         while (*r == ' ') r++;
         if (!*r) {                                         /* loopread: "looplen <samples> <most samples> <state>" */
             static const char *const st[6] = {"empty", "rec", "play", "dub", "stop", "arm"};
-            o = put(o, "looplen "); o = fmt_u(o, LP.len); *o++ = ' '; o = fmt_u(o, LP.cap); *o++ = ' ';
+            o = kv_u(o, "looplen ", LP.len); *o++ = ' '; o = fmt_u(o, LP.cap); *o++ = ' ';
             o = put(o, st[LP.state % 6]);
             goto done;
         }
-        if (parse_float(r, &f0)) { while (*r && *r != ' ') r++; parse_float(r, &fn); }
+        if (parse_float(r, &f0)) parse_float(skip_tok(r), &fn);
         uint32_t a = (uint32_t)f0, n = (uint32_t)fn, len = LP.len;
         if (out_ble || !len || LP.state == LOOP_REC || LP.state == LOOP_EMPTY || f0 < 0 || fn < 1 || n > 32768u
             || a >= len || n > len - a) { o = put(o, "err loopread <sample> <count 1-32768> (a loop, not recording)"); goto done; }
-        o = put(o, "loopread "); o = fmt_u(o, a); *o++ = ' '; o = fmt_u(o, n); *o++ = ' '; *o = 0;
+        o = kv_u(o, "loopread ", a); *o++ = ' '; o = fmt_u(o, n); *o++ = ' '; *o = 0;
         out_write(buf);
         const uint8_t *src = (const uint8_t *)(looper_slot(&LP, LP.cur) + a);
         for (uint32_t at = 0; at < 2u * n; at += 1536u) b64_out(buf, src + at, 2u * n - at < 1536u ? 2u * n - at : 1536u);
@@ -381,7 +374,7 @@ UI_COLD static void command(const char *c)
         }
         float fl = 0;
         if (out_ble || !parse_float(a, &fl) || fl < (float)LOOP_MIN || fl > (float)LP.cap) {
-            o = put(o, "err loopload <samples 4800-"); o = fmt_u(o, LP.cap); o = put(o, "> | loopload done (USB)");
+            o = put(kv_u(o, "err loopload <samples 4800-", LP.cap), "> | loopload done (USB)");
             goto done;
         }
         while (looper_poll(&LP, 0)) { }
@@ -389,7 +382,7 @@ UI_COLD static void command(const char *c)
         looper_empty(&LP);                                 /* (at once: what played stops) */
         irq_restore(pm);
         loop_load_len = (uint32_t)fl;
-        o = put(o, "ok loopload "); o = fmt_u(o, loop_load_len);
+        o = kv_u(o, "ok loopload ", loop_load_len);
         goto done;
     }
     if ((r = pool_cmds(buf, c)) || (r = kit_cmds(buf, c)) || (r = more_usb(o, c))) { o = (char *)r; goto done; }   /* (doom, shwhy) */
@@ -398,16 +391,13 @@ UI_COLD static void command(const char *c)
         uint32_t crc = 0;
         const char *q = r;
         while (*q == ' ') q++;
-        if (parse_float(q, &fo)) { while (*q && *q != ' ') q++; while (*q == ' ') q++; parse_float(q, &fl); }
-        while (*q && *q != ' ') q++;
-        while (*q == ' ') q++;
-        for (; *q >= '0' && *q <= '9'; q++) crc = crc * 10u + (uint32_t)(*q - '0');
+        if (parse_float(q, &fo)) { q = skip_tok(q); parse_float(q, &fl); }
+        q = skip_tok(q);
+        parse_u(q, &crc);
         uint32_t at = (uint32_t)fo, len = (uint32_t)fl;
         if (out_ble || !loop_load_len || fo < 0 || !len || len & 1u || len > sizeof rx_buf || at > loop_load_len
             || len / 2u > loop_load_len - at) { o = put(o, "err loopwrite <sample> <bytes> <crc32> (after loopload)"); goto done; }
-        up.active = 1; up.ble = 0; up.len = len; up.got = 0; up.crc = crc; up.last_ms = 0; up.dw = 0; up.fx = 0;
-        up.lw = at + 1u;
-        o = put(o, "ready");
+        o = up_begin(o, 0, len, crc, 0); up.ble = 0; up.lw = at + 1u;
         goto done;
     }
     if ((r = word(c, "upload")) || (dw = 1, r = word(c, "datawrite"))) {
@@ -415,26 +405,22 @@ UI_COLD static void command(const char *c)
         uint32_t crc = 0;
         const char *q = r;
         while (*q == ' ') q++;
-        if (dw) { if (!parse_float(q, &fo)) fo = -1; while (*q && *q != ' ') q++; while (*q == ' ') q++; }
+        if (dw) { if (!parse_float(q, &fo)) fo = -1; q = skip_tok(q); }
         if (!parse_float(q, &fl) || fo < 0) { o = put(o, dw ? "err datawrite <offset> <len> <crc32>" : "err upload <len> <crc32>"); goto done; }
-        while (*q && *q != ' ') q++;
-        while (*q == ' ') q++;
-        for (; *q >= '0' && *q <= '9'; q++) crc = crc * 10u + (uint32_t)(*q - '0');
+        q = parse_u(skip_tok(q), &crc);
         while (*q == ' ') q++;
         int keep = !dw && word(q, "keep") != 0;            /* build 139: upload .. keep: the Amp / Cab keep their pick */
         uint32_t len = (uint32_t)fl, a = (uint32_t)fo;
         if (dw ? (out_ble || !flash_ok || (a | len) & 0xFFFu || !len || len > 0x4000u || !flash_writable(a, len) || (pool_has(a, len) && !pool_raw))
                : (len < SLOT_HDR || len > UPLOAD_MAX)) { o = put(o, dw ? "err datawrite range" : "err upload size"); goto done; }
-        up.active = 1; up.ble = out_ble; up.len = len; up.got = 0; up.crc = crc; up.last_ms = 0; up.dw = dw ? a + 1 : 0; up.fx = 0; up.lw = 0;
-        up.keep = keep;
-        o = put(o, "ready");
+        o = up_begin(o, 0, len, crc, keep); up.dw = dw ? a + 1 : 0;
         goto done;
     }
     if ((r = word(c, "flash"))) {                        /* read-only: id, guard count, hex dump */
         uint32_t id = 0;
         int e = flash_ok ? flash_jedec_id(&id) : -1;
         o = put(o, "flash id "); o = fmt_hex(o, id); o = put(o, e ? " ERR" : "");
-        o = put(o, " refused "); o = fmt_u(o, flash_refused());
+        o = kv_u(o, " refused ", flash_refused());
         uint8_t sr[2];
         if (flash_ok && !flash_status(sr)) {
             o = put(o, " sr1 "); *o++ = "0123456789abcdef"[sr[0] >> 4]; *o++ = "0123456789abcdef"[sr[0] & 15];
@@ -457,10 +443,10 @@ UI_COLD static void command(const char *c)
         static const char *const ITCM_RO sn[FXH_SLOTS] = {"od", "od2", "od3", "mod", "mod2", "mod3", "delay", "delay2",
                                                           "delay3", "reverb", "reverb2"};
         static const char *const ITCM_RO st[4] = {"empty", "loading", "ready", "failed"};
-        o = put(o, "mods sandbox="); o = put(o, fx_sandbox ? "off" : "on");
-        o = put(o, " code="); o = fmt_u(o, fxmods_code_size() - fxmods_code_free()); *o++ = '/'; o = fmt_u(o, fxmods_code_size());
-        o = put(o, " ram="); o = fmt_u(o, FXMODS_RAM_SIZE - fxmods_ram_free()); *o++ = '/'; o = fmt_u(o, FXMODS_RAM_SIZE);
-        o = put(o, " fails="); o = fmt_u(o, fxmods_fails);
+        o = kv_s(o, "mods sandbox=", fx_sandbox ? "off" : "on");
+        o = kv_u(o, " code=", fxmods_code_size() - fxmods_code_free()); *o++ = '/'; o = fmt_u(o, fxmods_code_size());
+        o = kv_u(o, " ram=", FXMODS_RAM_SIZE - fxmods_ram_free()); *o++ = '/'; o = fmt_u(o, FXMODS_RAM_SIZE);
+        o = kv_u(o, " fails=", fxmods_fails);
         for (int i = 0; i < FXH_SLOTS; i++) {
             struct fxmods_info fi;
             fxmods_slot(i, &fi);
@@ -468,9 +454,9 @@ UI_COLD static void command(const char *c)
             ROOM();
             *o++ = ' '; o = put(o, sn[i]); *o++ = '='; o = put(o, st[fi.state & 3]);
             if (fi.name[0]) { *o++ = ':'; for (const char *q = fi.name; *q; q++) *o++ = *q == ' ' ? '_' : *q; }
-            *o++ = ','; o = fmt_u(o, fi.code); *o++ = ','; o = fmt_u(o, fi.ram); o = put(o, ",loads="); o = fmt_u(o, fi.loads);
+            *o++ = ','; o = fmt_u(o, fi.code); *o++ = ','; o = fmt_u(o, fi.ram); o = kv_u(o, ",loads=", fi.loads);
             if (fi.state == FXH_FAILED) {
-                o = put(o, ",why="); o = fmt_u(o, (uint32_t)fi.why);
+                o = kv_u(o, ",why=", (uint32_t)fi.why);
                 o = put(o, ",pc="); o = fmt_hex(o, fi.pc); o = put(o, ",cfsr="); o = fmt_hex(o, fi.cfsr);
                 o = put(o, ",addr="); o = fmt_hex(o, fi.addr);
             }
@@ -478,11 +464,11 @@ UI_COLD static void command(const char *c)
         goto done;
     }
     if (word(c, "fxlist")) {                               /* v77: the modules the pedal knows (fxinfo: each one) */
-        o = put(o, "fxlist n="); o = fmt_u(o, (uint32_t)fxreg_count());
-        o = put(o, " store="); o = fmt_u(o, (uint32_t)fxstore_used()); *o++ = '/'; o = fmt_u(o, FXSTORE_MOST);
-        o = put(o, " max="); o = fmt_u(o, FXSTORE_FILE_MAX);
-        o = put(o, " format="); o = fmt_u(o, OSFX_FORMAT); o = put(o, " abi="); o = fmt_u(o, OSFX_ABI);
-        o = put(o, " sum="); o = fmt_u(o, fx_sum());       /* build 131: the Manager keeps a list with the same sum */
+        o = kv_u(o, "fxlist n=", (uint32_t)fxreg_count());
+        o = kv_u(o, " store=", (uint32_t)fxstore_used()); *o++ = '/'; o = fmt_u(o, FXSTORE_MOST);
+        o = kv_u(o, " max=", FXSTORE_FILE_MAX);
+        o = kv_u(o, " format=", OSFX_FORMAT); o = kv_u(o, " abi=", OSFX_ABI);
+        o = kv_u(o, " sum=", fx_sum());                    /* build 131: the Manager keeps a list with the same sum */
         o = pool_usb(o, POOL_FX);
         goto done;
     }
@@ -503,18 +489,18 @@ UI_COLD static void command(const char *c)
         const struct fxreg *g = *q >= '0' && *q <= '9' ? (q = parse_u(q, &i), fxreg_at((int)i)) : 0;
         if (!g) { o = put(o, "err fxinfo <i>"); goto done; }
         static const char *const ITCM_RO wh[4] = {"factory", "installed", "hidden", "replaced"};
-        o = put(o, "fxinfo i="); o = fmt_u(o, i);
-        o = put(o, " num="); o = fmt_u(o, g->num); o = put(o, " val="); o = fmt_u(o, (uint32_t)g->val);
-        o = put(o, " kind="); o = fmt_u(o, g->kind); o = put(o, " flags="); o = fmt_u(o, g->flags);
-        o = put(o, " ver="); o = fmt_u(o, g->version); o = put(o, " where="); o = put(o, wh[g->where & 3]);
-        o = put(o, " size="); o = fmt_u(o, g->size); o = put(o, " cost="); o = fmt_u(o, g->cost);
-        o = put(o, " id="); o = put_pct(o, g->id); o = put(o, " name="); o = put_pct(o, g->name);
-        o = put(o, " author="); o = put_pct(o, g->author);
-        o = put(o, " knobs="); o = fmt_u(o, g->nknobs);
+        o = kv_u(o, "fxinfo i=", i);
+        o = kv_u(o, " num=", g->num); o = kv_u(o, " val=", (uint32_t)g->val);
+        o = kv_u(o, " kind=", g->kind); o = kv_u(o, " flags=", g->flags);
+        o = kv_u(o, " ver=", g->version); o = kv_s(o, " where=", wh[g->where & 3]);
+        o = kv_u(o, " size=", g->size); o = kv_u(o, " cost=", g->cost);
+        o = kv_pct(o, " id=", g->id); o = kv_pct(o, " name=", g->name);
+        o = kv_pct(o, " author=", g->author);
+        o = kv_u(o, " knobs=", g->nknobs);
         for (int k = 0; k < g->nknobs; k++) {
             const struct osfx_knob *kn = &g->knob[k];
             ROOM();
-            o = put(o, " k"); o = fmt_u(o, (uint32_t)k); *o++ = '='; o = put_pct(o, kn->name);
+            o = kv_u(o, " k", (uint32_t)k); *o++ = '='; o = put_pct(o, kn->name);
             *o++ = ','; o = fmt_val(o, kn->lo); *o++ = ','; o = fmt_val(o, kn->hi);
             *o++ = ','; o = fmt_val(o, kn->def);
             *o++ = ','; o = fmt_u(o, kn->unit); *o++ = ','; o = fmt_u(o, kn->taper); *o++ = ',';
@@ -523,16 +509,10 @@ UI_COLD static void command(const char *c)
         goto done;
     }
     if ((r = word(c, "fxput"))) {                          /* v77: install a module: fxput <len> <crc32>, then the file */
-        uint32_t len = 0, crc = 0;
-        const char *q = r;
-        while (*q == ' ') q++;
-        q = parse_u(q, &len);
-        while (*q == ' ') q++;
-        if (!(*q >= '0' && *q <= '9')) { o = put(o, "err fxput <len> <crc32>"); goto done; }
-        parse_u(q, &crc);
-        if (!flash_ok || len < sizeof(struct osfx_header) || len > FXSTORE_FILE_MAX) { o = put(o, "err fxput size"); goto done; }
-        up.active = 1; up.ble = out_ble; up.len = len; up.got = 0; up.crc = crc; up.last_ms = 0; up.dw = 0; up.fx = 1; up.lw = 0;
-        o = put(o, "ready");
+        uint32_t v[2] = {0, 0};
+        if (!parse_un(r, v, 2)) { o = put(o, "err fxput <len> <crc32>"); goto done; }
+        if (!flash_ok || v[0] < sizeof(struct osfx_header) || v[0] > FXSTORE_FILE_MAX) { o = put(o, "err fxput size"); goto done; }
+        o = up_begin(o, 1, v[0], v[1], 0);
         goto done;
     }
     if ((r = word(c, "fxdel")) || (r = word(c, "fxrestore"))) {   /* v77: delete one (a factory one: hidden); show one
@@ -545,7 +525,7 @@ UI_COLD static void command(const char *c)
         if (*q >= '0' && *q <= '9') parse_u(q, &num);
         const char *e = !flash_ok ? "no flash" : del ? fxstore_del(num) : fxstore_restore(num);
         fxmods_reload();
-        o = put(o, e ? "err " : "ok "); o = put(o, del ? "fxdel" : "fxrestore");
+        o = kv_s(o, e ? "err " : "ok ", del ? "fxdel" : "fxrestore");
         if (e) { *o++ = ' '; o = put(o, e); }
         goto done;
     }
@@ -555,10 +535,10 @@ UI_COLD static void command(const char *c)
         int n = shs_n();
         for (int i = 0; i < n; i++) { h = fx_h(h, shellstore_at(i)->num); h = fx_h(h, shellstore_at(i)->crc); }
         h = fx_h(h, (uint32_t)sh_gone());
-        o = put(o, "shlist n="); o = fmt_u(o, (uint32_t)n + 1u); *o++ = '/'; o = fmt_u(o, SHELLSTORE_MAX);
-        o = put(o, " max="); o = fmt_u(o, SHELL_FILE_MAX);
-        o = put(o, " format="); o = fmt_u(o, OSS_FORMAT); o = put(o, " abi="); o = fmt_u(o, OSS_ABI);
-        o = put(o, " sum="); o = fmt_u(o, h); o = put(o, " cur="); o = fmt_u(o, sh_run);
+        o = kv_u(o, "shlist n=", (uint32_t)n + 1u); *o++ = '/'; o = fmt_u(o, SHELLSTORE_MAX);
+        o = kv_u(o, " max=", SHELL_FILE_MAX);
+        o = kv_u(o, " format=", OSS_FORMAT); o = kv_u(o, " abi=", OSS_ABI);
+        o = kv_u(o, " sum=", h); o = kv_u(o, " cur=", sh_run);
         o = pool_usb(o, POOL_SHELL);
         goto done;
     }
@@ -568,22 +548,22 @@ UI_COLD static void command(const char *c)
         while (*q == ' ') q++;
         const struct shellinfo *s = *q >= '0' && *q <= '9' ? (q = parse_u(q, &i), i > SHELLSTORE_LIST ? 0 : sh_at((int)i)) : 0;
         if (!s) { o = put(o, "err shinfo <i>"); goto done; }
-        o = put(o, "shinfo i="); o = fmt_u(o, i); o = put(o, " num="); o = fmt_u(o, s->num);
-        o = put(o, " factory="); o = fmt_u(o, s->num == SH_NEW); o = put(o, " off="); o = fmt_u(o, sh_off(s->num));
-        o = put(o, " hidden="); o = fmt_u(o, s->num == SH_NEW && sh_gone());
-        o = put(o, " ver="); o = fmt_u(o, s->version); o = put(o, " abi="); o = fmt_u(o, s->abi);
-        o = put(o, " state="); o = put(o, s->state == SHS_OK ? "ok" : s->state == SHS_OLDER ? "older" : s->state == SHS_NEWER ? "newer" : "model");
-        o = put(o, " size="); o = fmt_u(o, s->size); o = put(o, " screens="); o = fmt_u(o, s->screens);
-        o = put(o, " models="); o = fmt_u(o, s->models);
-        o = put(o, " id="); o = put_pct(o, s->id); o = put(o, " name="); o = put_pct(o, s->name);
-        o = put(o, " author="); o = put_pct(o, s->author);
-        o = put(o, " settings="); o = fmt_u(o, s->nsettings);
+        o = kv_u(o, "shinfo i=", i); o = kv_u(o, " num=", s->num);
+        o = kv_u(o, " factory=", s->num == SH_NEW); o = kv_u(o, " off=", sh_off(s->num));
+        o = kv_u(o, " hidden=", s->num == SH_NEW && sh_gone());
+        o = kv_u(o, " ver=", s->version); o = kv_u(o, " abi=", s->abi);
+        o = kv_s(o, " state=", s->state == SHS_OK ? "ok" : s->state == SHS_OLDER ? "older" : s->state == SHS_NEWER ? "newer" : "model");
+        o = kv_u(o, " size=", s->size); o = kv_u(o, " screens=", s->screens);
+        o = kv_u(o, " models=", s->models);
+        o = kv_pct(o, " id=", s->id); o = kv_pct(o, " name=", s->name);
+        o = kv_pct(o, " author=", s->author);
+        o = kv_u(o, " settings=", s->nsettings);
         for (int k = 0; k < s->nsettings; k++) {
             struct oss_setting t;
             if (sh_setting(s, k, &t)) break;
             ROOM();
             const int v[4] = {t.lo, t.hi, t.def, t.step};
-            o = put(o, " s"); o = fmt_u(o, (uint32_t)k); *o++ = '='; o = put_pct(o, t.name);
+            o = kv_u(o, " s", (uint32_t)k); *o++ = '='; o = put_pct(o, t.name);
             *o++ = ','; o = fmt_u(o, t.key); *o++ = ','; o = fmt_u(o, t.type);
             for (int j = 0; j < 4; j++) { *o++ = ','; o = put_int(o, v[j]); }
             *o++ = ','; o = put_pct(o, t.unit); *o++ = ',';
@@ -597,17 +577,11 @@ UI_COLD static void command(const char *c)
         goto done;
     }
     if ((r = word(c, "shput"))) {                          /* install a shell: shput <len> <crc32>, then the file (as fxput) */
-        uint32_t len = 0, crc = 0;
-        const char *q = r;
-        while (*q == ' ') q++;
-        q = parse_u(q, &len);
-        while (*q == ' ') q++;
-        if (!(*q >= '0' && *q <= '9')) { o = put(o, "err shput <len> <crc32>"); goto done; }
-        parse_u(q, &crc);
-        if (out_ble || !flash_ok || len < sizeof(struct oss_header) || len > SHELL_FILE_MAX) { o = put(o, "err shput size"); goto done; }
+        uint32_t v[2] = {0, 0};
+        if (!parse_un(r, v, 2)) { o = put(o, "err shput <len> <crc32>"); goto done; }
+        if (out_ble || !flash_ok || v[0] < sizeof(struct oss_header) || v[0] > SHELL_FILE_MAX) { o = put(o, "err shput size"); goto done; }
         shs_n();
-        up.active = 1; up.ble = 0; up.len = len; up.got = 0; up.crc = crc; up.last_ms = 0; up.dw = 0; up.fx = 2; up.lw = 0;
-        o = put(o, "ready");
+        o = up_begin(o, 2, v[0], v[1], 0); up.ble = 0;
         goto done;
     }
     if ((r = word(c, "shdel")) || (r = word(c, "shrestore"))) {   /* off the pedal; the factory one: off its lists, and back */
@@ -646,8 +620,8 @@ UI_COLD static void command(const char *c)
         if (!set) {
             static const uint8_t why[4] = {SHSE_OK, SHSE_OLDER, SHSE_NEWER, SHSE_MODEL};
             const char *e = s && s->state != SHS_OK ? shs_why(why[s->state]) : sh_choose(num) ? "failed" : 0;
-            if (e) { o = put(put(o, "err shsel "), e); goto done; }
-            o = fmt_u(put(o, "ok shsel num="), num);
+            if (e) { o = kv_s(o, "err shsel ", e); goto done; }
+            o = kv_u(o, "ok shsel num=", num);
             goto done;
         }
         while (*q == ' ') q++;
@@ -671,8 +645,8 @@ UI_COLD static void command(const char *c)
             sh_olds_out();
             if (sh_save()) e = "flash";
         }
-        if (e) { o = put(put(o, "err shset "), e); goto done; }
-        o = put(o, "ok shset num="); o = fmt_u(o, num); *o++ = ' '; o = fmt_u(o, key); *o++ = '='; o = put_int(o, val);
+        if (e) { o = kv_s(o, "err shset ", e); goto done; }
+        o = kv_u(o, "ok shset num=", num); *o++ = ' '; o = fmt_u(o, key); *o++ = '='; o = put_int(o, val);
         goto done;
     }
 #endif
@@ -712,10 +686,7 @@ UI_COLD static void command(const char *c)
         float fn = 0;
         if (!parse_float(r, &fn) || fn < 1 || fn > PRESET_COUNT) { o = put(o, "err preset 1..100"); goto done; }
         int i = (int)fn - 1, e;
-        const char *nm = r;
-        while (*nm == ' ') nm++;
-        while (*nm && *nm != ' ') nm++;
-        while (*nm == ' ') nm++;
+        const char *nm = skip_tok(r);
         if (!flash_ok) { o = put(o, "err flash not ready"); goto done; }
         if (what == 'l') { e = p_load(i); if (!e) ctl_src_preset = SRC_USB; }
         else if (what == 'c') {
@@ -733,10 +704,9 @@ UI_COLD static void command(const char *c)
             e = p_rename(i, nm);
         }
         if (e == SCENE_FULL) { o = put(o, "err preset: the scenes change too many values"); goto done; }
-        if (e) { o = put(o, "err preset "); o = put(o, e < 0 ? "-" : ""); o = fmt_u(o, (uint32_t)(e < 0 ? -e : e)); goto done; }
-        o = put(o, what == 'l' ? "ok loaded " : what == 's' ? "ok saved " : what == 'd' ? "ok deleted " : what == 'c' ? "ok created "
-                                                                                                    : "ok renamed ");
-        o = fmt_u(o, (uint32_t)i + 1);
+        if (e) { o = kv_i(o, "err preset ", e); goto done; }
+        o = kv_u(o, what == 'l' ? "ok loaded " : what == 's' ? "ok saved " : what == 'd' ? "ok deleted " : what == 'c' ? "ok created "
+                                                                                                    : "ok renamed ", (uint32_t)i + 1);
         if (what != 'd') { *o++ = ' '; o = put(o, preset_names[i]); }
         goto done;
     }
@@ -752,10 +722,7 @@ UI_COLD static void command(const char *c)
     if ((r = word(c, "slotname"))) {
         float fn = 0;
         if (!parse_float(r, &fn) || fn < 1 || fn > SLOT_COUNT) { o = put(o, "err slotname 1..100 [ir] name"); goto done; }
-        const char *q = r;
-        while (*q == ' ') q++;
-        while (*q && *q != ' ') q++;
-        while (*q == ' ') q++;
+        const char *q = skip_tok(r);
         const char *a = word(q, "ir");
         struct picker *pk = a ? &pk_ir : &pk_nam;
         if (a) { q = a; while (*q == ' ') q++; }
@@ -765,9 +732,8 @@ UI_COLD static void command(const char *c)
         int i = (int)fn - 1, e = slot_rename(pk->kind, i, q);
         scan_slots(pk);
         if (e == SLOT_FULL) { o = put(o, "err slotname full"); goto done; }
-        if (e) { o = put(o, "err slotname "); o = put(o, e < 0 ? "-" : ""); o = fmt_u(o, (uint32_t)(e < 0 ? -e : e)); goto done; }
-        o = put(o, "ok renamed "); o = put(o, pk->kind == SLOT_KIND_IR ? "ir " : "");
-        o = put(o, slot_label(pk, i));
+        if (e) { o = kv_i(o, "err slotname ", e); goto done; }
+        o = put(kv_s(o, "ok renamed ", pk->kind == SLOT_KIND_IR ? "ir " : ""), slot_label(pk, i));
         goto done;
     }
     if ((r = word(c, "save")) || (r = word(c, "delete"))) {   /* save N (the last upload) [keep] | delete N [ir] */
@@ -775,10 +741,8 @@ UI_COLD static void command(const char *c)
         float fn = 0;
         if (!parse_float(r, &fn) || fn < 1 || fn > SLOT_COUNT) { o = put(o, "err slot 1..100"); goto done; }
         int i = (int)fn - 1;
-        const char *q = r;
-        while (*q == ' ') q++;
-        while (*q && *q != ' ') q++;
-        struct picker *pk = del ? (word(q + (*q == ' '), "ir") ? &pk_ir : &pk_nam) : last_upload;
+        const char *q = skip_tok(r);
+        struct picker *pk = del ? (word(q, "ir") ? &pk_ir : &pk_nam) : last_upload;
         if (!flash_ok) { o = put(o, "err flash not ready"); goto done; }
         if (!del && !pk->usb_len) { o = put(o, "err nothing uploaded (oslink load first)"); goto done; }
         audio_dsp_pause(0);
@@ -786,10 +750,9 @@ UI_COLD static void command(const char *c)
         scan_slots(pk);
         pk->slot_gen++;
         if (e == SLOT_FULL) { o = put(o, "err save full"); goto done; }
-        if (e) { o = put(o, del ? "err delete " : "err save "); o = put(o, e < 0 ? "-" : ""); o = fmt_u(o, (uint32_t)(e < 0 ? -e : e)); goto done; }
-        o = put(o, del ? "ok deleted " : "ok saved "); o = put(o, pk->kind == SLOT_KIND_IR ? "ir " : "");
-        o = put(o, slot_label(pk, i));
-        if (!del && !word(q + (*q == ' '), "keep")) *pk->sel = (float)(M_SLOT0 + i);   /* (build 139: 'keep': not selected) */
+        if (e) { o = kv_i(o, del ? "err delete " : "err save ", e); goto done; }
+        o = put(kv_s(o, del ? "ok deleted " : "ok saved ", pk->kind == SLOT_KIND_IR ? "ir " : ""), slot_label(pk, i));
+        if (!del && !word(q, "keep")) *pk->sel = (float)(M_SLOT0 + i);   /* (build 139: 'keep': not selected) */
         goto done;
     }
     if ((r = word(c, "perf"))) {                           /* perf | perf bench [n] (settings: fb_mem, dly_mem, lcd_dma, lcd_diff) */
@@ -813,12 +776,12 @@ UI_COLD static void command(const char *c)
     if ((r = word(c, "fb"))) {
         float fb0 = -1, fbn = 0;
         while (*r == ' ') r++;
-        if (parse_float(r, &fb0)) { while (*r && *r != ' ') r++; parse_float(r, &fbn); }
+        if (parse_float(r, &fb0)) parse_float(skip_tok(r), &fbn);
         const volatile uint16_t *fb = lcd_fb();
         int b0 = (int)fb0, nb = (int)fbn;
         if (s_screen_share < 0.5f) { o = put(o, "err fb: Screen sharing is off"); goto done; }
         if (out_ble || !fb || b0 < 0 || nb < 1 || b0 + nb > LCD_H / LCD_BAND) { o = put(o, "err fb <band 0-29> <count>"); goto done; }
-        o = put(o, "fb "); o = fmt_u(o, (uint32_t)b0); *o++ = ' '; o = fmt_u(o, (uint32_t)nb); *o++ = ' '; *o = 0;
+        o = kv_u(o, "fb ", (uint32_t)b0); *o++ = ' '; o = fmt_u(o, (uint32_t)nb); *o++ = ' '; *o = 0;
         out_write(buf);
         const uint8_t *px = (const uint8_t *)(uintptr_t)(fb + b0 * LCD_BAND * LCD_W);   /* (RGB565 little-endian) */
         uint32_t total = (uint32_t)nb * LCD_BAND * LCD_W * 2u;
@@ -836,14 +799,14 @@ UI_COLD static void command(const char *c)
     if ((r = word(c, "flashread")) || (fcrc = 1, r = word(c, "flashcrc"))) {
         float f0 = -1, fn = 0;
         while (*r == ' ') r++;
-        if (parse_float(r, &f0)) { while (*r && *r != ' ') r++; parse_float(r, &fn); }
+        if (parse_float(r, &f0)) parse_float(skip_tok(r), &fn);
         uint32_t a = (uint32_t)f0, n = (uint32_t)fn, max = fcrc ? 0x100000u : 0x10000u;
         if (out_ble || !flash_ok || f0 < 0 || fn < 1 || n > max || a >= 0x1000000u || n > 0x1000000u - a) {
             o = put(o, fcrc ? "err flashcrc <offset> <length 1-1048576>" : "err flashread <offset> <length 1-65536>");
             goto done;
         }
         static uint8_t fr[1536] OCRAM_BUF;
-        o = put(o, fcrc ? "flashcrc " : "flashread "); o = fmt_u(o, a); *o++ = ' '; o = fmt_u(o, n); *o++ = ' '; *o = 0;
+        o = kv_u(o, fcrc ? "flashcrc " : "flashread ", a); *o++ = ' '; o = fmt_u(o, n); *o++ = ' '; *o = 0;
         if (!fcrc) out_write(buf);
         uint32_t crc = 0xFFFFFFFFu;
         for (uint32_t at = 0; at < n; at += sizeof fr) {
@@ -872,15 +835,12 @@ UI_COLD static void command(const char *c)
         float fa = 0, db = 0;
         if (parse_float(r, &fa)) {
             int e = (int)fa - 1;
-            const char *q = r;
-            while (*q == ' ') q++;
-            while (*q && *q != ' ') q++;
-            while (*q == ' ') q++;
+            const char *q = skip_tok(r);
             if (e < 0 || e > 1 || !*q) { o = put(o, "err normalize [1|2 learn|stop|<dB>]"); goto done; }
             if (word(q, "stop")) { if (lv_eng == e) lv_stop(); o = put(o, "ok normalize stopped"); goto done; }
             if (word(q, "learn")) {
                 const char *why = lv_start(e);
-                o = why ? put(put(o, "err normalize "), why) : put(o, "ok normalize learning");
+                o = why ? kv_s(o, "err normalize ", why) : put(o, "ok normalize learning");
                 goto done;
             }
             if (!parse_float(q + (*q == '+'), &db)) { o = put(o, "err normalize [1|2 learn|stop|<dB>]"); goto done; }
@@ -892,13 +852,13 @@ UI_COLD static void command(const char *c)
         }
         for (int e = 0; e < 2; e++) {
             if (e) *o++ = ' ';
-            o = put(fmt_u(put(o, "amp"), (uint32_t)e + 1), " file=");
+            o = put(kv_u(o, "amp", (uint32_t)e + 1), " file=");
             o = fmt_fix(o, (int32_t)(amp_file_db[e] * 10.0f + (amp_file_db[e] < 0 ? -0.5f : 0.5f)), 1);
             o = put(o, " normalize=");
             o = fmt_fix(o, (int32_t)(amp_nz[e] * 10.0f + (amp_nz[e] < 0 ? -0.5f : 0.5f)), 1);
             o = put(o, " learning=");
             if (lv_eng == e) o = fmt_u(o, lv_pct()); else *o++ = '-';
-            o = fmt_u(put(o, " crc="), amp_crc[e]);
+            o = kv_u(o, " crc=", amp_crc[e]);
         }
         goto done;
     }
@@ -907,8 +867,8 @@ UI_COLD static void command(const char *c)
     if ((r = word(c, "shelltest"))) { o = shelltest_usb(o, r); goto done; }   /* shelltest.h: not in a release */
 #endif
     if (word(c, "version")) {                             /* v63: ok version <MAJOR.MINOR.PATCH> build <n> model=<n> */
-        o = put(o, "ok version " FW_VERSION " build "); o = fmt_u(o, FW_BUILD);
-        o = put(o, " model="); o = fmt_u(o, (uint32_t)hw_model);
+        o = kv_u(o, "ok version " FW_VERSION " build ", FW_BUILD);
+        o = kv_u(o, " model=", (uint32_t)hw_model);
         goto done;
     }
     if (word(c, "help")) {
@@ -918,7 +878,7 @@ UI_COLD static void command(const char *c)
         o = put(o, " <v> | chain [gate,drive,...] | ui cw|ccw|press|back|hold|sys|savebtn|geqbtn|fsl|fsr|fsboth|fshold [n] | upload <len> <crc32> | slots [ir] | save <1-100> | delete <1-100> [ir] | presets | preset N | preset_save N [name] | preset_name N name | preset_delete N | settings | charge_usb 0|1 | themes | theme <n> | theme_color <role> <RRGGBB> | theme_copy | theme_colors | perf | perf bench [n] | fb_mem 0-3 | dly_mem 0-3 | lcd_dma 0|1 | lcd_diff 0|1 | tuner on|off|toggle | block <name|1-8> on|off|toggle | fsmap [set l|r <key> <1st> <2nd> | clear l|r] | tap | events on|off | scene 1-4|next|prev | loop a|b|undo|redo|clear|half|rev|wave | loopread <sample> <count> | loopload <samples>|done | loopwrite <sample> <bytes> <crc32> | ble at <cmd>|log|raw|rate [bps]|blast <n> | version | fbsum | fb <band> <count> | flashread <offset> <length> | flashcrc <offset> <length> | crashtest hang|fault | restest [n] [nofix|read] | normalize [1|2 learn|stop|<dB>] | datawrite <offset> <len> <crc32>");
         goto done;
     }
-    o = put(o, "? "); o = put(o, c);
+    o = kv_s(o, "? ", c);
 done:
     put(o, "\r\n");
     out_write(buf);
