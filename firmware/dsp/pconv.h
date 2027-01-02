@@ -25,6 +25,8 @@ struct PConv {
     void init(float *mem, int P_);                         /* mem: floats(P_), no filter (parts 0) */
     void set_part(int k, const float *x);                  /* partition k from 32 samples */
     void get_part(int k, float *x) const;                  /* partition k's 32 samples back */
+    void save_part(int k, float *spec) const;              /* partition k's 2 * PC_BINS packed spectrum floats */
+    void load_part(int k, const float *spec);              /* restore partition k's packed spectrum verbatim */
     void reset();                                          /* silence (cheap: the ring is not cleared) */
     void process(const float *in, float *out, int n);      /* n: a multiple of 32; in may be out */
 };

@@ -31,10 +31,10 @@ struct CabE {
     int loaded;
     uint32_t length, skip;                   /* skip: leading silence dropped at load */
     /* v73: the Cab's Length (ir_set_len): the last partition in use is faded out over its 32 samples (a half cosine),
-     * its own samples kept in bk to undo it (faded: its index, -1 none) */
+     * its original packed spectrum kept in bk to undo it losslessly (faded: its index, -1 none) */
     uint32_t want_len;
     int faded;
-    float bk[IR_BLOCK];
+    float bk[2 * PC_BINS];
 };
 CabE ce_[IR_ENGINES];                    /* (zero-initialized; ir_load_at binds each engine's buffers once) */
 
@@ -202,6 +202,24 @@ __attribute__((cold)) void PConv::get_part(int k, float *x) const
     rfft64_inv(yr, yi, x, 0);
 }
 
+__attribute__((cold)) void PConv::save_part(int k, float *spec) const
+{
+    const int k2 = k * 2, stride = P * 2;
+    for (int j = 0; j < PC_BINS; j++) {
+        spec[2 * j] = H[j * stride + k2];
+        spec[2 * j + 1] = H[j * stride + k2 + 1];
+    }
+}
+
+__attribute__((cold)) void PConv::load_part(int k, const float *spec)
+{
+    const int k2 = k * 2, stride = P * 2;
+    for (int j = 0; j < PC_BINS; j++) {
+        H[j * stride + k2] = spec[2 * j];
+        H[j * stride + k2 + 1] = spec[2 * j + 1];
+    }
+}
+
 void PConv::reset()
 {
     for (int i = 0; i < PC_BLOCK; i++) prev[i] = 0.0f;
@@ -256,14 +274,15 @@ namespace {
 __attribute__((cold)) void unfade(CabE &c)
 {
     if (c.faded < 0) return;
-    c.cab.set_part(c.faded, c.bk);
+    c.cab.load_part(c.faded, c.bk);
     c.faded = -1;
 }
-__attribute__((cold)) void fade(CabE &c, int k)          /* partition k fades out over its 32 samples (its own in bk) */
+__attribute__((cold)) void fade(CabE &c, int k)          /* partition k fades out over its 32 samples (spectrum in bk) */
 {
     float x[IR_BLOCK];
-    c.cab.get_part(k, c.bk);
-    for (int i = 0; i < IR_BLOCK; i++) x[i] = c.bk[i] * (0.5f + 0.5f * tw_re[i]);   /* cos(pi i / 32) */
+    c.cab.save_part(k, c.bk);
+    c.cab.get_part(k, x);
+    for (int i = 0; i < IR_BLOCK; i++) x[i] *= 0.5f + 0.5f * tw_re[i];   /* cos(pi i / 32) */
     c.cab.set_part(k, x);
     c.faded = k;
 }
