@@ -34,7 +34,7 @@ OUT = ROOT / "docs" / "guide" / "images"
 FX = 0x402A8000                  # FlexSPI
 FBA = 0x80000000                 # the framebuffer the UI draws into (RGB565)
 STOP = 0x3FF00
-BUF, SCR = 0x20230000, 0x20238000
+BUF, SCR = 0x20240000, 0x20260000  # emulator-only scratch above 256 KiB app OCRAM (0x20200000..0x20240000)
 # The slots ("Model | Variant" makes a pack, as Open Stomp Manager names them): made-up names, not real gear's.
 NAM_NAMES = ("Brit Crunch | Edge", "Brit Crunch | Drive", "US Clean", "Bass Stack | Clean", "Bass Stack | Grit",
              "High Gain")
@@ -62,8 +62,12 @@ class Pedal:
         for sec in elf.iter_sections():
             if sec.name == ".data":
                 mu.mem_write(sec["sh_addr"], sec.data())
-            if sec.name in (".bss", ".usbram"):
+            if sec.name in (".bss", ".usbram", ".ocram"):
                 mu.mem_write(sec["sh_addr"], bytes(sec["sh_size"]))
+            if sec["sh_addr"] and sec["sh_size"] and sec["sh_flags"] & 0x2:
+                lo, hi = sec["sh_addr"], sec["sh_addr"] + sec["sh_size"]
+                assert hi <= BUF or lo >= 0x20280000, f"section {sec.name} ({lo:#x}..{hi:#x}) overlaps scratch"
+        assert self.sym.get("__ocram_end", 0) <= BUF, f"__ocram_end {self.sym['__ocram_end']:#x} overlaps BUF"
         mu.mem_write(0xE000ED88, struct.pack("<I", 0xF << 20))
         self.st = {"lut": list(struct.unpack_from("<64I", self.flash, 0x80)), "unlocked": False, "key": False,
                    "wel": False, "rx": bytearray(), "need": 0, "tx": bytearray(), "prog": None, "cyc": 0}
@@ -272,6 +276,7 @@ class Pedal:
             self.save_slot(nam2os.SLOT_KIND_IR, i, nam2os.slot_image(nam2os.SLOT_KIND_IR, blob, name, -20.0))
 
     def save_slot(self, kind, i, img):
+        assert len(img) <= SCR - BUF, f"slot image ({len(img)} B) exceeds scratch BUF ({SCR - BUF} B)"
         self.mu.mem_write(BUF, img)
         r = self.call("slot_save", kind, i, BUF, len(img))
         assert r == 0, f"slot_save({kind}, {i}): {r}"

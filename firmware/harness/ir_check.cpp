@@ -19,6 +19,12 @@ static bool check_first_load()
         ir_process_at(e, in, out, IR_BLOCK);
         if (ir_used_at(e) || memcmp(in, out, sizeof in)) return false;
         ir_set_len_at(e, IR_BLOCK);
+        uint8_t bad[16] = {'N', 'O', 'P', 'E'};
+        if (!ir_load_at(e, bad, sizeof bad) || ir_loaded_at(e)) return false;
+        std::fill_n(out, IR_BLOCK, -1.0f);
+        ir_reset_at(e);
+        ir_process_at(e, in, out, IR_BLOCK);
+        if (ir_used_at(e) || memcmp(in, out, sizeof in)) return false;
         uint8_t blob[16 + 64 * sizeof(float)] = {'O', 'S', 'I', 'R', 1, 0, 0, 0, 64};
         float rate = 48000.0f, gain = e ? -0.5f : 0.5f;
         memcpy(blob + 12, &rate, sizeof rate);
@@ -30,6 +36,7 @@ static bool check_first_load()
         std::fill_n(out, IR_BLOCK, -1.0f);
         ir_process_at(e, in, out, IR_BLOCK);
         if (!(fabsf(out[0] - (e ? -0.5f : 0.5f)) < 1e-6f)) return false;
+        for (int i = 1; i < IR_BLOCK; i++) if (!(fabsf(out[i]) < 1e-6f)) return false;
         ir_unload_at(e);
         ir_reset_at(e);
         ir_set_len_at(e, 0);

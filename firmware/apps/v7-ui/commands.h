@@ -45,9 +45,7 @@ UI_COLD static const char *shs_why(int e)
 }
 #endif
 
-#ifdef SHELL_COMMANDS
 UI_COLD static char *put_int(char *o, int v) { if (v < 0) *o++ = '-'; return fmt_u(o, (uint32_t)(v < 0 ? -v : v)); }
-#endif
 #define ROOM() (o = out_room(buf, o))
 /* build 194: the bytes free, and the largest file that fits now */
 static uint32_t fits(int kind)
