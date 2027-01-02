@@ -39,7 +39,7 @@ COLD static void pack(void)                 /* once (the first registry build, a
     if (rd32le(fxpack_z) == PACK_MAGIC) { fxpack = fxpack_z; return; }     /* (as it is: the QEMU DSP check) */
     if (rd32le(fxpack_z) != PACKZ_MAGIC) return;
     uint32_t n = rd32le(fxpack_z + 4), crc = rd32le(fxpack_z + 8), zn = rd32le(fxpack_z + 12);
-    if (unlz(fxpack_z + 16, zn, fxpack_ram, n) == n && crc32_image(fxpack_ram, n, CRC_NO_SKIP) == crc &&
+    if (unlz(fxpack_z + 16, zn, fxpack_ram, n, UNLZ_CODE) == n && crc32_image(fxpack_ram, n, CRC_NO_SKIP) == crc &&
         rd32le(fxpack_ram) == PACK_MAGIC) fxpack = fxpack_ram;
 }
 static int kind_of(uint8_t k) { static const uint8_t t[5] = {1, 5, 6, 7, 1}; return k < 5 ? t[k] : 0; }   /* osfx.py KINDS */

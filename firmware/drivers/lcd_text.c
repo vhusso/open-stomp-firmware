@@ -276,7 +276,7 @@ uint8_t font_ready;
 #include "unlz.h"
 void font_load(void)
 {
-    if (!res_ok() || unlz(font_z, sizeof font_z, font_ram, FONT_RAM) != FONT_RAM)
+    if (!res_ok() || unlz(font_z, sizeof font_z, font_ram, FONT_RAM, UNLZ_FONT) != FONT_RAM)
         for (int i = 0; i < FONT_RAM; i++) font_ram[i] = 0;   /* (the resource area is another build's: main says so) */
     else font_make();
     font_ready = 1;
